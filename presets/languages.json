@@ -1,0 +1,45 @@
+{
+  "_comment": [
+    "语言预设。菜单显示名 → 具体参数。",
+    "accepted 不要带 q 值：Chromium 会把 q 值原样塞进 navigator.languages。",
+    "uiLocale 用于 --lang，需要 locales 目录里有对应 pak。"
+  ],
+  "languages": {
+    "English": {
+      "label": "English",
+      "lang": "en-US",
+      "accepted": "en-US,en",
+      "uiLocale": "en-US"
+    },
+    "JP": {
+      "label": "JP / 日本語",
+      "lang": "ja-JP",
+      "accepted": "ja-JP,ja",
+      "uiLocale": "ja"
+    },
+    "中文简体": {
+      "label": "中文简体",
+      "lang": "zh-CN",
+      "accepted": "zh-CN,zh",
+      "uiLocale": "zh-CN"
+    },
+    "中文繁体": {
+      "label": "中文繁体",
+      "lang": "zh-TW",
+      "accepted": "zh-TW,zh",
+      "uiLocale": "zh-TW"
+    },
+    "한국어": {
+      "label": "한국어",
+      "lang": "ko-KR",
+      "accepted": "ko-KR,ko",
+      "uiLocale": "ko"
+    },
+    "Deutsch": {
+      "label": "Deutsch",
+      "lang": "de-DE",
+      "accepted": "de-DE,de",
+      "uiLocale": "de"
+    }
+  }
+}

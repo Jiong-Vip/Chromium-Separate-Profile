@@ -1,0 +1,36 @@
+{
+  "id": "macos",
+  "label": "macOS",
+  "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{FULL} Safari/537.36",
+  "platform": "MacIntel",
+  "ch": {
+    "platform": "macOS",
+    "platformVersion": "15.3.0",
+    "architecture": "arm",
+    "bitness": "64",
+    "mobile": false,
+    "model": ""
+  },
+  "screen": {
+    "mode": "auto",
+    "width": 1728,
+    "height": 1117,
+    "dpr": 2,
+    "colorDepth": 24
+  },
+  "webgl": {
+    "mode": "auto",
+    "vendor": "Google Inc. (Apple)",
+    "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)"
+  },
+  "hardware": {
+    "mode": "auto",
+    "cores": 8,
+    "memory": 8
+  },
+  "window": {
+    "maximized": true,
+    "size": "1728,1117",
+    "position": "0,0"
+  }
+}

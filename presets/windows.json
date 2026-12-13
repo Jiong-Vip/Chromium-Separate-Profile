@@ -1,0 +1,36 @@
+{
+  "id": "windows",
+  "label": "Windows",
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{FULL} Safari/537.36",
+  "platform": "Win32",
+  "ch": {
+    "platform": "Windows",
+    "platformVersion": "19.0.0",
+    "architecture": "x86",
+    "bitness": "64",
+    "mobile": false,
+    "model": ""
+  },
+  "screen": {
+    "mode": "auto",
+    "width": 1920,
+    "height": 1080,
+    "dpr": 1,
+    "colorDepth": 24
+  },
+  "webgl": {
+    "mode": "auto",
+    "vendor": "Google Inc. (NVIDIA)",
+    "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+  },
+  "hardware": {
+    "mode": "auto",
+    "cores": 8,
+    "memory": 8
+  },
+  "window": {
+    "maximized": true,
+    "size": "1920,1080",
+    "position": "0,0"
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "id": "android",
+  "label": "Android",
+  "userAgent": "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{FULL} Mobile Safari/537.36",
+  "platform": "Linux armv81",
+  "ch": {
+    "platform": "Android",
+    "platformVersion": "15.0.0",
+    "architecture": "arm",
+    "bitness": "64",
+    "mobile": true,
+    "model": "Pixel 8"
+  },
+  "screen": {
+    "mode": "auto",
+    "width": 412,
+    "height": 915,
+    "dpr": 2.625,
+    "colorDepth": 24
+  },
+  "webgl": {
+    "mode": "auto",
+    "vendor": "Google Inc. (ARM)",
+    "renderer": "ANGLE (ARM, Mali-G715, OpenGL ES 3.2)"
+  },
+  "hardware": {
+    "mode": "auto",
+    "cores": 8,
+    "memory": 8
+  },
+  "window": {
+    "maximized": false,
+    "size": "440,960",
+    "position": "80,60"
+  }
+}

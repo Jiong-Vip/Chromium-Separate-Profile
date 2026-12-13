@@ -1,0 +1,58 @@
+{
+  "_comment": [
+    "地区/国家预设。每个 key 是一个地区代码，用于交互菜单和随机模式。",
+    "language 留空时表示“由语言步骤决定”；recommendedLanguage 是地区推荐值。",
+    "timezone 为空则不做时区覆盖（仅 CDP 关闭时会出现）。",
+    "custom 可在菜单里直接追加新地区，无需改脚本。"
+  ],
+  "regions": {
+    "USA": {
+      "label": "美国",
+      "recommendedLanguage": "en-US",
+      "accepted": "en-US,en",
+      "timezone": "America/New_York"
+    },
+    "JP": {
+      "label": "日本",
+      "recommendedLanguage": "ja-JP",
+      "accepted": "ja-JP,ja",
+      "timezone": "Asia/Tokyo"
+    },
+    "SG": {
+      "label": "新加坡",
+      "recommendedLanguage": "en-SG",
+      "accepted": "en-SG,en",
+      "timezone": "Asia/Singapore"
+    },
+    "HK": {
+      "label": "香港",
+      "recommendedLanguage": "zh-HK",
+      "accepted": "zh-HK,zh,en",
+      "timezone": "Asia/Hong_Kong"
+    },
+    "TW": {
+      "label": "台湾",
+      "recommendedLanguage": "zh-TW",
+      "accepted": "zh-TW,zh",
+      "timezone": "Asia/Taipei"
+    },
+    "GB": {
+      "label": "英国",
+      "recommendedLanguage": "en-GB",
+      "accepted": "en-GB,en",
+      "timezone": "Europe/London"
+    },
+    "DE": {
+      "label": "德国",
+      "recommendedLanguage": "de-DE",
+      "accepted": "de-DE,de",
+      "timezone": "Europe/Berlin"
+    },
+    "KR": {
+      "label": "韩国",
+      "recommendedLanguage": "ko-KR",
+      "accepted": "ko-KR,ko",
+      "timezone": "Asia/Seoul"
+    }
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "id": "phone",
+  "label": "Phone (iPhone / iOS)",
+  "userAgent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/{FULL} Mobile/15E148 Safari/604.1",
+  "platform": "iPhone",
+  "ch": {
+    "platform": "iOS",
+    "platformVersion": "18.3.0",
+    "architecture": "arm",
+    "bitness": "64",
+    "mobile": true,
+    "model": "iPhone"
+  },
+  "screen": {
+    "mode": "auto",
+    "width": 390,
+    "height": 844,
+    "dpr": 3,
+    "colorDepth": 24
+  },
+  "webgl": {
+    "mode": "auto",
+    "vendor": "Apple Inc.",
+    "renderer": "Apple GPU"
+  },
+  "hardware": {
+    "mode": "auto",
+    "cores": 6,
+    "memory": 4
+  },
+  "window": {
+    "maximized": false,
+    "size": "420,900",
+    "position": "80,60"
+  }
+}

@@ -2,7 +2,7 @@
 
 **中文** | [English](README.en.md)
 
-基于 [ungoogled-chromium](https://github.com/ungoogled-software/ungoogled-chromium) 的多环境指纹隔离启动器。交互式创建、独立缓存、指纹由 CDP 真实对齐。
+基于 [ungoogled-chromium](https://github.com/ungoogled-software/ungoogled-chromium-windows) 的多环境指纹隔离启动器。交互式创建、独立缓存、指纹由 CDP 真实对齐。
 
 > **合规声明**：本项目用于个人隐私保护、多账号环境隔离与兼容性测试（例如在同一台机器上模拟不同系统 / 地区 / 语言环境验证页面表现）。它只在本地启动浏览器并设置浏览器自身的参数，不收集、不上传任何数据，也不攻击或干扰任何第三方服务。使用时请遵守你所在地区的法律法规，以及你访问的网站 / 服务的服务条款；因使用本项目产生的任何后果由使用者自行承担，作者不承担责任。本项目与 Google、Chromium 项目无隶属关系。
 

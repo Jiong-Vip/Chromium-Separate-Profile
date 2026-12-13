@@ -1,0 +1,33 @@
+# ---------------------------------------------------------------------
+#  Chromium 分身管理器
+#
+#  注意：profile 目录里含 cookie、登录态、扩展数据，
+#  以及 CDP payload / 日志，绝不应提交到仓库。
+# ---------------------------------------------------------------------
+
+# 分身数据（默认在 D:\Chromium-Profiles，若改到仓库内需忽略）
+Chromium-Profiles/
+profiles/
+_template/
+
+# CDP 运行时产物
+_cdp_payload.json
+_cdp_payload.json.log
+
+# 生成的快捷方式
+*.lnk
+
+# 用户本地配置（如从模板复制后修改的）
+config.local.json
+
+# 系统 / 编辑器
+Thumbs.db
+desktop.ini
+*.swp
+*~
+.vscode/
+.idea/
+
+# Node
+node_modules/
+npm-debug.log*

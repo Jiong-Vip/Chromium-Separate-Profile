@@ -1,0 +1,111 @@
+{
+    "_comment":  "Chromium 分身启动器 —— 全局配置。改这里即可，无需动脚本。",
+    "chromeExe":  "C:\\Program Files\\Ungoogled Chromium\\chrome.exe",
+    "dataRoot":  "D:\\Chromium-Profiles",
+    "_comment_systemOrder":  "系统菜单的显示顺序。只列出 presets 目录里存在的 id 才生效。",
+    "systemOrder":  [
+                        "windows",
+                        "macos",
+                        "linux",
+                        "android",
+                        "phone"
+                    ],
+    "_comment_cdp":  [
+                         "cdp.enabled = true 时，创建分身会启动一个隐藏的 node 进程，",
+                         "把 UA / platform / Sec-CH-UA / 时区 / 语言 / 屏幕 / WebGL / CPU / 内存",
+                         "一次性从预设 Profile 下发到浏览器，页面侧检测不到自动化痕迹。",
+                         "关闭时退化为纯命令行参数（UA 与 language 生效，platform 与 CH 无法改）。"
+                     ],
+    "cdp":  {
+                "enabled":  true,
+                "nodeExe":  "",
+                "portBase":  9300,
+                "portSpan":  100,
+                "_comment_brandName":  [
+                                           "Sec-CH-UA 里报的品牌名。ungoogled-chromium 原生报的是 \u0027Chromium\u0027，",
+                                           "而 UA 写的是 Chrome/x.y.z，两者不一致会被直接识别。",
+                                           "这里填 \u0027Google Chrome\u0027 让它与 UA 自洽；想完全贴近 ungoogled 原貌就填 \u0027Chromium\u0027。"
+                                       ],
+                "brandName":  "Google Chrome"
+            },
+    "_comment_defaults":  [
+                              "新建分身时各步骤的默认选中项（1 基序号）。",
+                              "region / language 留空表示跟随地区联动。"
+                          ],
+    "defaults":  {
+                     "system":  "Windows",
+                     "region":  "USA",
+                     "language":  "",
+                     "startPage":  "blank",
+                     "maximized":  true
+                 },
+    "_comment_extensions":  [
+                                "扩展同步。实测结论：只复制 Extensions 目录不够，Chromium 会因校验失败把扩展清空；",
+                                "必须连同 Preferences / Secure Preferences / Local State / *Extension Settings 一起复制。",
+                                "sourceProfile = 要作为模板的浏览器 profile 目录（Default 的上一级，即 User Data）。",
+                                "templateName  = 模板缓存目录名，放在 dataRoot\\_template 下，避免每次新分身都重新拷 400MB。",
+                                "pinnedToToolbar = true 时把所有扩展固定到工具栏（需要 Chromium UI 可用）。",
+                                "refreshTemplate = true 时，每次进主菜单都检查源 profile 的扩展是否有增减，有变化就问是否刷新（默认 false，手动刷新即可）。"
+                            ],
+    "extensions":  {
+                       "enabled":  false,
+                       "sourceProfile":  "C:\\Users\\YourName\\AppData\\Local\\Chromium\\User Data",
+                       "templateName":  "base",
+                       "refreshTemplate":  false,
+                       "pinnedToToolbar":  true,
+                       "disabledExtensions":  [
+
+                                              ]
+                   },
+    "_comment_flags":  [
+                           "启动时附加的 Chromium 开关。这里是默认值，profile.json 里的 extraFlags 会追加。",
+                           "改完重启浏览器生效。每一项都写了用途和风险。"
+                       ],
+    "flags":  {
+                  "common":  [
+                                 "--no-first-run",
+                                 "--no-default-browser-check",
+                                 "--disable-sync",
+                                 "--disable-component-update",
+                                 "--disable-background-networking",
+                                 "--force-color-profile=srgb",
+                                 "--disable-blink-features=AutomationControlled",
+                                 "--disable-features=PrivacySandboxSettings4,ChromeWhatsNewUI"
+                             ],
+                  "optional":  {
+                                   "_comment":  "把想启用的项从注释里搬到 common 数组即可。",
+                                   "webrtc_no_leak":  "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+                                   "no_tracking":  [
+                                                       "--disable-domain-reliability",
+                                                       "--disable-client-side-phishing-detection",
+                                                       "--no-pings",
+                                                       "--no-service-autorun"
+                                                   ],
+                                   "fake_media":  [
+                                                      "--use-fake-device-for-media-stream",
+                                                      "--use-fake-ui-for-media-stream"
+                                                  ],
+                                   "touch":  [
+                                                 "--touch-events=enabled",
+                                                 "--blink-settings=primaryPointerType=4,availablePointerTypes=4"
+                                             ],
+                                   "devtools_friendly":  [
+                                                             "--auto-open-devtools-for-tabs    // 调试用，正式跑别开"
+                                                         ],
+                                   "_risk_high":  [
+                                                      "--disable-3d-apis          // 关闭 WebGL，等于自报低端设备，不建议",
+                                                      "--disable-gpu              // 软件渲染，WebGL 变 SwiftShader，典型机器人特征",
+                                                      "--disable-features=UserAgentClientHint  // 隐藏 CH，正常 Chromium 不会没有，反成异常",
+                                                      "--incognito                // 无痕模式，退出即清，无法保持登录态"
+                                                  ]
+                               }
+              },
+    "envBadge":  {
+                     "enabled":  true,
+                     "position":  "top-left",
+                     "opacity":  0.85,
+                     "fontSize":  13,
+                     "showSystem":  true,
+                     "useExtension":  false
+                 }
+}

@@ -1,0 +1,36 @@
+{
+  "id": "linux",
+  "label": "Linux",
+  "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{FULL} Safari/537.36",
+  "platform": "Linux x86_64",
+  "ch": {
+    "platform": "Linux",
+    "platformVersion": "6.8.0",
+    "architecture": "x86",
+    "bitness": "64",
+    "mobile": false,
+    "model": ""
+  },
+  "screen": {
+    "mode": "auto",
+    "width": 1920,
+    "height": 1080,
+    "dpr": 1,
+    "colorDepth": 24
+  },
+  "webgl": {
+    "mode": "auto",
+    "vendor": "Google Inc. (Intel)",
+    "renderer": "ANGLE (Intel, Mesa Intel(R) UHD Graphics 620 (KBL GT2), OpenGL 4.6)"
+  },
+  "hardware": {
+    "mode": "auto",
+    "cores": 8,
+    "memory": 8
+  },
+  "window": {
+    "maximized": true,
+    "size": "1920,1080",
+    "position": "0,0"
+  }
+}

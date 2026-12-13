@@ -2,7 +2,7 @@
 
 [中文](README.md) | **English**
 
-A multi-environment fingerprint-isolation launcher based on [ungoogled-chromium](https://github.com/ungoogled-software/ungoogled-chromium). Interactive creation, isolated caches, and fingerprints genuinely aligned via CDP.
+A multi-environment fingerprint-isolation launcher based on [ungoogled-chromium](https://github.com/ungoogled-software/ungoogled-chromium-windows). Interactive creation, isolated caches, and fingerprints genuinely aligned via CDP.
 
 > **Compliance statement**: This project is intended for personal privacy protection, multi-account environment isolation, and compatibility testing (for example, simulating different operating system / region / language environments on a single machine to verify how a page behaves). It only launches the browser locally and sets the browser's own parameters; it does not collect or upload any data, and it does not attack or interfere with any third-party service. When using it, please comply with the laws and regulations of your region, as well as the terms of service of the websites / services you visit. Any consequences arising from the use of this project are borne solely by the user; the author accepts no responsibility. This project is not affiliated with Google or the Chromium project.
 

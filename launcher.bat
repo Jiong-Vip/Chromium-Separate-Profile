@@ -14,7 +14,7 @@ set "PS=powershell.exe"
 where pwsh >nul 2>nul
 if not errorlevel 1 set "PS=pwsh.exe"
 
-"%PS%" -NoProfile -NoLogo -ExecutionPolicy Bypass -File "%~dp0src\fingerprint.ps1" %*
+"%PS%" -NoProfile -NoLogo -ExecutionPolicy Bypass -File "%~dp0src\fingerprint.ps1" -FromBatch %*
 
 set "RC=%ERRORLEVEL%"
 if not "%RC%"=="0" (

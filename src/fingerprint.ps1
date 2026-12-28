@@ -12,10 +12,12 @@
 [CmdletBinding()]
 param(
     [switch]$Launch,
-    [string]$Name = ''
+    [string]$Name = '',
+    [switch]$FromBatch
 )
 
 $ErrorActionPreference = 'Stop'
+$script:LauncherDebug = [bool]$PSBoundParameters['Debug']
 try {
     [Console]::OutputEncoding = [Text.Encoding]::UTF8
     $OutputEncoding = [Text.Encoding]::UTF8
@@ -24,6 +26,10 @@ try {
 $script:Root = Split-Path -Parent $PSScriptRoot
 $script:CfgPath = Join-Path $script:Root 'config.json'
 $script:PresetDir = Join-Path $script:Root 'presets'
+
+. (Join-Path $PSScriptRoot 'instance.ps1')
+. (Join-Path $PSScriptRoot 'chrome-args.ps1')
+. (Join-Path $PSScriptRoot 'extensions.ps1')
 
 # =====================================================================
 #  工具函数
@@ -97,8 +103,8 @@ function Test-ProjectName([string]$Name) {
     if ($Name -match '[\\/:*?"<>|]')         { return '不能包含 \ / : * ? " < > | 这些字符' }
     if ($Name -match '^[\. ]|[\. ]$')        { return '不能以点或空格开头 / 结尾' }
     if ($Name.Length -gt 64)                 { return '名称太长（最多 64 字符）' }
-    $reserved = 'CON','PRN','AUX','NUL','COM1','COM2','COM3','COM4','COM5','COM9','LPT1','LPT2','LPT3','LPT9'
-    if ($reserved -contains $Name.ToUpper()) { return '这是 Windows 保留名，请换一个' }
+    if ($Name -match '^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)|[\x00-\x1f]' -or
+        $Name -in '_template','_runtime') { return '这是保留名称，请换一个' }
     return $null
 }
 
@@ -115,12 +121,18 @@ function Import-Config {
     if ([string]::IsNullOrWhiteSpace($c.dataRoot)) {
         throw 'config.json 里的 dataRoot 为空'
     }
-    New-Item -ItemType Directory -Force -Path $c.dataRoot | Out-Null
+    $root = [IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($c.dataRoot)).FullName
+    $script:RuntimeRoot = Join-Path $root '_runtime'
+    [void][IO.Directory]::CreateDirectory($script:RuntimeRoot)
+    Assert-PlainDirectory $script:RuntimeRoot
 
+    $script:Resources = Get-ResourcePolicy $c.resources
+    $script:Logging = Get-LoggingPolicy $c.logging
     $script:Cfg = $c
     $script:ChromeExe = $c.chromeExe
-    $script:DataRoot = $c.dataRoot
+    $script:DataRoot = $root
     $script:UseCdp = [bool]$c.cdp.enabled
+    $script:BadgeEnabled = $c.envBadge.enabled -is [bool] -and $c.envBadge.enabled
     $script:ExtEnabled = [bool]$c.extensions.enabled
 
     # 系统预设按固定顺序排列（不依赖文件名或哈希表的哈希序）
@@ -1069,6 +1081,7 @@ function New-FingerprintProfile {
         chromeMajor = $ver.Major
         userDataDir = $udd
         extraFlags  = @()
+        extensionIds = @()
     }
 }
 
@@ -1077,274 +1090,14 @@ function New-FingerprintProfile {
 # =====================================================================
 
 function Save-Profile($P) {
+    # 不使用 -Force 重建现有项目，两个创建向导同时提交时只能有一个成功。
+    $P.extensionIds = @(Get-ProfileExtensionIds)
+    $enabled = @(Get-EnabledExtensions $P)
     $dir = Join-Path $script:DataRoot $P.name
-    New-Item -ItemType Directory -Force -Path $dir | Out-Null
-    New-Item -ItemType Directory -Force -Path $P.userDataDir | Out-Null
-    $P | ConvertTo-Json -Depth 6 |
-        Set-Content -LiteralPath (Join-Path $dir 'profile.json') -Encoding UTF8
-}
-
-# =====================================================================
-#  扩展同步
-#
-#  实测（2026-12，Chromium 158 + ungoogled-chromium）：
-#    - 只复制 Default\Extensions           → 扩展全部消失（Secure Preferences 校验失败）
-#    - 复制 Extensions + Preferences 等     → 也只剩 1 个
-#    - 复制下面这 8 项（不含任何缓存）      → 全部扩展正常加载，约 400MB
-#
-#  为什么必须整组一起复制：
-#    Secure Preferences 里每个扩展条目带 HMAC 校验，密钥种子在 Local State。
-#    这两者与 Extensions 目录必须来自同一次会话，否则 MAC 对不上，Chromium 会
-#    把扩展判定为“被篡改”并静默删除。
-# =====================================================================
-
-$script:ExtItemsRoot = @('Local State')
-$script:ExtItemsDefault = @(
-    'Extensions'
-    'Local Extension Settings'
-    'Sync Extension Settings'
-    'Extension State'
-    'Extension Rules'
-    'Preferences'
-    'Secure Preferences'
-    'Bookmarks'          # 书签可选，注释掉即可不带走
-)
-
-function Get-ExtTemplateDir {
-    return (Join-Path (Join-Path $script:DataRoot '_template') $script:Cfg.extensions.templateName)
-}
-
-# 从源 profile 生成/刷新模板
-function New-ExtTemplate([switch]$Force) {
-    $src = [string]$script:Cfg.extensions.sourceProfile
-    $tpl = Get-ExtTemplateDir
-
-    if (-not (Test-Path -LiteralPath $src)) {
-        Write-Warn2 "扩展源目录不存在：$src"
-        return $false
-    }
-
-    $srcDefault = Join-Path $src 'Default'
-    if (-not (Test-Path -LiteralPath $srcDefault)) {
-        Write-Warn2 "源目录里没有 Default 子目录：$src"
-        return $false
-    }
-
-    if ((Test-Path -LiteralPath $tpl) -and -not $Force) {
-        return $true
-    }
-
-    # 源浏览器必须完全退出，否则复制到的是半写状态
-    $running = Get-Process chrome, chromium -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -and ((Split-Path $_.Path) -like '*Ungoogled*' -or (Split-Path $_.Path) -like '*Chromium*') }
-    if ($running) {
-        Write-Warn2 '检测到浏览器正在运行。复制扩展需要浏览器完全退出，否则文件会被锁定。'
-        Write-Dim '请先关闭所有 Chromium 窗口，然后按回车继续'
-        Read-Host '  ' | Out-Null
-    }
-
-    Write-Host ''
-    Write-Dim "源      $src"
-    Write-Dim "模板    $tpl"
-    Write-Host ''
-
-    if (Test-Path -LiteralPath $tpl) {
-        Remove-Item -LiteralPath $tpl -Recurse -Force -ErrorAction SilentlyContinue
-    }
-    New-Item -ItemType Directory -Force -Path (Join-Path $tpl 'Default') | Out-Null
-
-    foreach ($f in $script:ExtItemsRoot) {
-        $p = Join-Path $src $f
-        if (Test-Path -LiteralPath $p) {
-            Copy-Item -LiteralPath $p -Destination $tpl -Force -ErrorAction SilentlyContinue
-        }
-    }
-    foreach ($f in $script:ExtItemsDefault) {
-        $p = Join-Path $src "Default\$f"
-        if (Test-Path -LiteralPath $p) {
-            Copy-Item -LiteralPath $p -Destination (Join-Path $tpl 'Default') -Recurse -Force -ErrorAction SilentlyContinue
-        }
-    }
-
-    # 记录模板里的扩展清单，方便事后核对
-    $manifest = Get-ExtListFromProfile $tpl
-    $manifest | ConvertTo-Json -Depth 4 |
-        Set-Content -LiteralPath (Join-Path $tpl 'extensions-manifest.json') -Encoding UTF8
-
-    $sizeMb = [math]::Round((Get-ChildItem $tpl -Recurse -File -ErrorAction SilentlyContinue |
-        Measure-Object Length -Sum).Sum / 1MB, 1)
-    Write-Ok "模板已生成（$sizeMb MB，$($manifest.Count) 个扩展）"
-    return $true
-}
-
-# 从 profile 目录读出扩展 id + 版本（不启动浏览器）
-function Get-ExtListFromProfile([string]$ProfileRoot) {
-    $out = @()
-    $extDir = Join-Path $ProfileRoot 'Default\Extensions'
-    if (-not (Test-Path -LiteralPath $extDir)) { return $out }
-    foreach ($d in Get-ChildItem -LiteralPath $extDir -Directory -ErrorAction SilentlyContinue) {
-        $ver = Get-ChildItem -LiteralPath $d.FullName -Directory -ErrorAction SilentlyContinue |
-            Select-Object -First 1
-        if (-not $ver) { continue }
-        $name = $d.Name
-        $mf = Join-Path $ver.FullName 'manifest.json'
-        if (Test-Path -LiteralPath $mf) {
-            try {
-                $mj = Get-Content -LiteralPath $mf -Raw -Encoding UTF8 | ConvertFrom-Json
-                $raw = [string]$mj.name
-                if ($raw -match '^__MSG_(.+)__$') {
-                    $key = $Matches[1]
-                    foreach ($loc in @('zh_CN', 'en', 'en_US', 'zh_TW')) {
-                        $lf = Join-Path $ver.FullName "_locales\$loc\messages.json"
-                        if (Test-Path -LiteralPath $lf) {
-                            try {
-                                $msgs = Get-Content -LiteralPath $lf -Raw -Encoding UTF8 | ConvertFrom-Json
-                                $prop = $msgs.PSObject.Properties |
-                                    Where-Object { $_.Name -ieq $key } | Select-Object -First 1
-                                if ($prop) { $name = [string]$prop.Value.message; break }
-                            } catch { }
-                        }
-                    }
-                } else {
-                    $name = $raw
-                }
-            } catch { }
-        }
-        $out += [pscustomobject]@{
-            id      = $d.Name
-            version = $ver.Name
-            name    = $name
-        }
-    }
-    return $out
-}
-
-# 把模板复制进一个新分身（必须在浏览器启动前完成）
-function Install-ExtensionsToProfile([string]$UserDataDir) {
-    $tpl = Get-ExtTemplateDir
-    if (-not (Test-Path -LiteralPath $tpl)) {
-        Write-Warn2 '扩展模板不存在，跳过扩展同步'
-        return $false
-    }
-    if (Test-Path -LiteralPath (Join-Path $UserDataDir 'Default\Extensions')) {
-        Write-Dim '该分身已有扩展目录，跳过（不覆盖已有数据）'
-        return $false
-    }
-
-    New-Item -ItemType Directory -Force -Path (Join-Path $UserDataDir 'Default') | Out-Null
-
-    foreach ($f in $script:ExtItemsRoot) {
-        $p = Join-Path $tpl $f
-        if (Test-Path -LiteralPath $p) {
-            Copy-Item -LiteralPath $p -Destination $UserDataDir -Force -ErrorAction SilentlyContinue
-        }
-    }
-    foreach ($f in $script:ExtItemsDefault) {
-        $p = Join-Path $tpl "Default\$f"
-        if (Test-Path -LiteralPath $p) {
-            Copy-Item -LiteralPath $p -Destination (Join-Path $UserDataDir 'Default') -Recurse -Force -ErrorAction SilentlyContinue
-        }
-    }
-
-    # 把扩展固定到工具栏：Secure Preferences 的 pinned_extensions 数组
-    if ($script:Cfg.extensions.pinnedToToolbar) {
-        Set-PinnedExtensions $UserDataDir
-    }
-    return $true
-}
-
-# 把扩展固定到工具栏，并禁用与 CDP 冲突的扩展
-function Set-PinnedExtensions([string]$UserDataDir) {
-    $sp = Join-Path $UserDataDir 'Default\Secure Preferences'
-    if (-not (Test-Path -LiteralPath $sp)) { return }
-    try {
-        $j = Get-Content -LiteralPath $sp -Raw -Encoding UTF8 | ConvertFrom-Json
-        if (-not $j.extensions) { return }
-
-        $ids = @($j.extensions.settings.PSObject.Properties.Name)
-        if ($ids.Count -eq 0) { return }
-
-        # 禁用列表：这些扩展必须在每个分身里关掉
-        $disable = @($script:Cfg.extensions.disabledExtensions | Where-Object { $_ })
-
-        foreach ($id in $ids) {
-            $s = $j.extensions.settings.$id
-            if ($disable -contains $id) {
-                # state=0 表示已禁用；disable_reasons=1 表示用户主动禁用
-                $s | Add-Member -NotePropertyName 'state' -NotePropertyValue 0 -Force
-                $s | Add-Member -NotePropertyName 'disable_reasons' -NotePropertyValue @(1) -Force
-            } else {
-                # 其余强制启用（源 profile 里可能本来就是关的，这里统一打开）
-                if ($null -ne $s.state) {
-                    $s | Add-Member -NotePropertyName 'state' -NotePropertyValue 1 -Force
-                    $s | Add-Member -NotePropertyName 'disable_reasons' -NotePropertyValue @() -Force
-                }
-            }
-        }
-
-        # 只固定“有 UI 的扩展”：跳过 pdf 查看器、web store 之类的内置组件
-        $skip = @(
-            'mhjfbmdgcfjbbpaeojofohoefgiehjai'   # PDF viewer
-            'admccjkmockfdflocgggjfgdacdodkdf'   # glic
-            'bacfphbbopcmpamiakdhghdclcbcllcp'
-            'kcabmhnajflfolhelachlflngdbfhboe'
-        )
-        $pinned = @($ids | Where-Object { $skip -notcontains $_ -and $disable -notcontains $_ })
-
-        $j.extensions | Add-Member -NotePropertyName 'pinned_extensions' -NotePropertyValue $pinned -Force
-
-        # 必须无 BOM 写回，否则 Chromium 解析失败
-        $json = $j | ConvertTo-Json -Depth 100 -Compress
-        [IO.File]::WriteAllText($sp, $json, (New-Object Text.UTF8Encoding($false)))
-
-        if ($disable.Count -gt 0) {
-            Write-Dim "已禁用 $($disable.Count) 个与 CDP 冲突的扩展"
-        }
-        Write-Dim "已固定 $($pinned.Count) 个扩展到工具栏"
-    } catch {
-        Write-Dim "配置扩展状态失败（不影响扩展加载）：$($_.Exception.Message)"
-    }
-}
-
-# 比较源 profile 与模板的扩展集合，判断是否需要刷新
-# 只比较扩展 ID 列表，不做文件哈希 —— 够用且快
-function Get-ExtChanges([string]$TemplateDir) {
-    $out = @{ changed = $false; detail = ''; added = @(); removed = @() }
-
-    $src = [string]$script:Cfg.extensions.sourceProfile
-    if (-not (Test-Path -LiteralPath $src)) { return $out }
-
-    $srcIds = @(Get-ExtListFromProfile $src | ForEach-Object { $_.id } | Sort-Object)
-    $tplIds = @(Get-ExtListFromProfile $TemplateDir | ForEach-Object { $_.id } | Sort-Object)
-
-    if ($srcIds.Count -eq 0) { return $out }
-
-    $added = @($srcIds | Where-Object { $tplIds -notcontains $_ })
-    $removed = @($tplIds | Where-Object { $srcIds -notcontains $_ })
-
-    if ($added.Count -gt 0 -or $removed.Count -gt 0) {
-        $out.changed = $true
-        $parts = @()
-        if ($added.Count -gt 0) { $parts += "新增 $($added.Count) 个" }
-        if ($removed.Count -gt 0) { $parts += "移除 $($removed.Count) 个" }
-        $out.detail = '（' + ($parts -join '，') + '）'
-        $out.added = $added
-        $out.removed = $removed
-    }
-    return $out
-}
-
-function Show-Extensions {    $tpl = Get-ExtTemplateDir
-    if (-not (Test-Path -LiteralPath $tpl)) {
-        Write-Dim '尚未生成扩展模板'
-        return
-    }
-    $list = Get-ExtListFromProfile $tpl
-    if ($list.Count -eq 0) { Write-Dim '模板里没有扩展'; return }
-    Write-Host "  模板中的扩展（$(Split-Path $tpl -Leaf)）：" -ForegroundColor DarkGray
-    foreach ($e in $list) {
-        Write-Host ("     {0,-34} {1,-12} {2}" -f $e.name, $e.version, $e.id) -ForegroundColor DarkGray
-    }
+    New-Item -ItemType Directory -Path $dir | Out-Null
+    New-Item -ItemType Directory -Path $P.userDataDir | Out-Null
+    Initialize-ToolbarPins $P $enabled
+    Write-AtomicJson (Join-Path $dir 'profile.json') $P
 }
 
 # 生成桌面/目录内快捷方式：双击即启动该分身
@@ -1362,8 +1115,10 @@ function New-LauncherShortcut([string]$ProjectName) {
         $sc.WindowStyle      = 7
         $sc.Save()
         Write-Ok "已生成快捷方式：$linkPath"
+        return $true
     } catch {
         Write-Warn2 "快捷方式生成失败（不影响使用）：$($_.Exception.Message)"
+        return $false
     }
 }
 
@@ -1375,72 +1130,54 @@ function Get-NodePath {
     if ($script:Cfg.cdp.nodeExe -and (Test-Path -LiteralPath $script:Cfg.cdp.nodeExe)) {
         return $script:Cfg.cdp.nodeExe
     }
-    $n = Get-Command node -ErrorAction SilentlyContinue
+    $n = Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($n) { return $n.Source }
     return $null
 }
 
-function Get-DebugPort([string]$ProjectName) {
-    $base = [int]$script:Cfg.cdp.portBase
-    $span = [int]$script:Cfg.cdp.portSpan
-    if ($span -le 0) { $span = 100 }
-    $h = 0
-    foreach ($ch in $ProjectName.ToCharArray()) { $h = ($h * 31 + [int]$ch) % $span }
-    return $base + $h
+function Get-TimeoutMs([string]$Field, [int]$Default) {
+    $value = $script:Cfg.cdp.$Field
+    if ($null -eq $value) { return $Default }
+    if ([int]$value -lt 100 -or [int]$value -gt 300000) { throw "cdp.$Field 必须在 100–300000 毫秒之间" }
+    return [int]$value
 }
 
-function New-ChromeArgs($P, [bool]$cdpMode) {
-    $a = New-Object System.Collections.Generic.List[string]
-    $a.Add("--user-data-dir=`"$($P.userDataDir)`"")
-    $a.Add("--user-agent=`"$($P.userAgent)`"")
-    $a.Add("--lang=$($P.uiLocale)")
-    $a.Add("--accept-lang=`"$($P.accepted)`"")
-    # 最大化启动（不是 F11 全屏）：--start-maximized 与 --window-size 冲突，
-    # 同时给的话 window-size 会赢，所以最大化时不加窗口尺寸。
-    if ($P.maximized) {
-        $a.Add('--start-maximized')
-    } else {
-        $a.Add("--window-size=$($P.windowSize)")
-        $a.Add("--window-position=$($P.windowPos)")
-    }
-
-    # 屏幕伪装靠 CDP（screen.* / devicePixelRatio），这里不用 --force-device-scale-factor，
-    # 否则会与本机 DPI 缩放打架，反而让窗口尺寸与 screen 对不上。
-    # 若需让本机视觉尺寸为 100%，可在 config.json 的 flags.common 里加入：
-    #   --force-device-scale-factor=1
-
-    # 启动页的两种处理方式：
-    #   CDP 模式：先开 about:blank，等 cdp-agent 对齐指纹后再导航到目标页，
-    #             这样首屏请求本身就带着正确的 UA / CH / Accept-Language。
-    #   纯命令行：直接把 URL 作为命令行参数。
-    if ($cdpMode) {
-        $a.Add('about:blank')
-    } elseif ($P.startUrl) {
-        $a.Add("`"$($P.startUrl)`"")
-    }
-
-    foreach ($f in @($P.extraFlags)) {
-        if (-not [string]::IsNullOrWhiteSpace($f)) { $a.Add($f) }
-    }
-    return $a.ToArray()
+function Start-ProfileMonitor {
+    $path = Join-Path $script:RuntimeRoot 'monitor.lock'
+    $check = Open-InstanceLock $path
+    if (!$check) { return }
+    $check.Dispose()
+    $interval = 15
+    if ($null -ne $script:Cfg.monitor.intervalSeconds) { $interval = [int]$script:Cfg.monitor.intervalSeconds }
+    if ($interval -lt 1 -or $interval -gt 3600) { throw 'monitor.intervalSeconds 应在 1–3600 之间' }
+    $line = Join-WindowsArguments @(
+        '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        '-File', (Join-Path $PSScriptRoot 'monitor.ps1'),
+        '-RuntimeRoot', $script:RuntimeRoot, '-IntervalSeconds', $interval
+    )
+    $proc = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $line -WindowStyle Hidden -PassThru
+    try {
+        $until = [datetime]::UtcNow.AddSeconds(5)
+        do {
+            Start-Sleep -Milliseconds 100
+            $check = Open-InstanceLock $path
+            if (!$check) { return }
+            $check.Dispose()
+        } while (!$proc.HasExited -and [datetime]::UtcNow -lt $until)
+        throw '共享监控进程未能取得运行锁'
+    } finally { $proc.Dispose() }
 }
 
-# CDP 补全：写 payload → 拉起隐藏 node → 由它下发全部指纹项
-function Invoke-CdpPatch($P, [int]$DebugPort) {
-    $node = Get-NodePath
-    if (-not $node) {
-        Write-Warn2 'CDP 已开启但找不到 node.exe，本分身退化为纯命令行模式'
-        Write-Dim '请安装 Node.js，或在 config.json 的 cdp.nodeExe 写入绝对路径'
-        return $false
-    }
+function Invoke-CdpPatch($P, $Run, [string]$Runtime, $Browser, [string]$NodeExe, [datetime]$Deadline) {
     $agent = Join-Path $PSScriptRoot 'cdp-agent.js'
-    if (-not (Test-Path -LiteralPath $agent)) {
-        Write-Warn2 "缺少 cdp-agent.js：$agent"
-        return $false
-    }
-
     $payload = [ordered]@{
-        port             = $DebugPort
+        runId            = $Run.runId
+        logging          = $Run.logging
+        port             = $Run.port
+        browserPid       = $Run.browserPid
+        deadlineUtcMs    = [DateTimeOffset]::new($Deadline).ToUnixTimeMilliseconds()
+        commandTimeoutMs = Get-TimeoutMs 'commandTimeoutMs' 6000
+        reloadRestoredPages = ($script:Cfg.cdp.reloadRestoredPages -is [bool] -and $script:Cfg.cdp.reloadRestoredPages)
         userAgent        = $P.userAgent
         acceptLanguage   = $P.accepted
         platform         = $P.platform
@@ -1472,16 +1209,18 @@ function Invoke-CdpPatch($P, [int]$DebugPort) {
         maximized        = [bool]$P.maximized
         brandName        = [string]$script:Cfg.cdp.brandName
 
-        # 环境标记角标：标签用项目名，副标题用系统/地区，方便一眼区分
-        badge            = @{
-            enabled    = [bool]$script:Cfg.envBadge.enabled
-            label      = [string]$P.name
-            system     = ("{0} / {1} / {2}" -f $P.system, $P.region, $P.lang)
-            showSystem = [bool]$script:Cfg.envBadge.showSystem
-            position   = [string]$script:Cfg.envBadge.position
-            opacity    = [double]$script:Cfg.envBadge.opacity
-            fontSize   = [int]$script:Cfg.envBadge.fontSize
-        }
+        # 关闭时不向代理传送角标文本或样式。
+        badge            = if ($script:BadgeEnabled) {
+            @{
+                enabled    = $true
+                label      = [string]$P.name
+                system     = ("{0} / {1} / {2}" -f $P.system, $P.region, $P.lang)
+                showSystem = [bool]$script:Cfg.envBadge.showSystem
+                position   = [string]$script:Cfg.envBadge.position
+                opacity    = [double]$script:Cfg.envBadge.opacity
+                fontSize   = [int]$script:Cfg.envBadge.fontSize
+            }
+        } else { $null }
 
         # 定位：null 表示不覆盖，由浏览器自己决定（通常是 IP 定位或拒绝）
         geolocation      = if ($null -ne $P.geoLat) {
@@ -1492,57 +1231,190 @@ function Invoke-CdpPatch($P, [int]$DebugPort) {
             }
         } else { $null }
     }
-
-    $tmp = Join-Path $P.userDataDir '_cdp_payload.json'
-    # 关键：必须写 UTF-8 无 BOM。PS 5.1 的 Set-Content -Encoding UTF8 会加 BOM，
-    # Node 的 JSON.parse 遇到 BOM 直接抛 "Unexpected token"，代理就静默挂了。
-    $json = $payload | ConvertTo-Json -Depth 6
-    [IO.File]::WriteAllText($tmp, $json, (New-Object Text.UTF8Encoding($false)))
-
-    Start-Process -FilePath $node `
-        -ArgumentList @("`"$agent`"", "`"$tmp`"") `
-        -WindowStyle Hidden | Out-Null
-    return $true
+    $tmp = Join-Path $Runtime "$($Run.runId).json"
+    $status = "$tmp.status"
+    $ready = $false
+    $proc = $null
+    try {
+        if ($Browser.HasExited -or [datetime]::UtcNow -ge $Deadline) { throw '浏览器已退出或初始化超时' }
+        Write-AtomicJson $tmp $payload
+        $proc = Start-Process -FilePath $NodeExe -ArgumentList (Join-WindowsArguments @($agent, $tmp)) `
+            -WindowStyle Hidden -PassThru
+        $Run.agentPid = $proc.Id
+        $Run.agentStarted = [string]$proc.StartTime.ToUniversalTime().Ticks
+        Write-AtomicJson (Join-Path $Runtime 'instance.json') $Run
+        $phase = 'STARTING'
+        do {
+            if ([IO.File]::Exists($status)) {
+                $msg = Read-InstanceJson $status
+                if ($msg.runId -ne $Run.runId -or $msg.agentPid -ne $proc.Id -or $msg.browserPid -ne $Browser.Id) {
+                    throw '代理回执不属于本次启动'
+                }
+                $phase = $msg.state
+                if ($phase -eq 'FAILED') { throw "代理初始化失败：$($msg.reason)" }
+                if ($phase -eq 'READY' -and !$proc.HasExited -and !$Browser.HasExited -and
+                    [datetime]::UtcNow -lt $Deadline) {
+                    Set-InstanceState $Run $Runtime 'READY'
+                    $ready = $true
+                    return
+                }
+            }
+            if ($Browser.HasExited) { throw '浏览器在初始化期间退出' }
+            if ($proc.HasExited) { throw "代理提前退出（代码 $($proc.ExitCode)），请检查 Node.js 版本和 $Runtime\agent.log" }
+            Start-Sleep -Milliseconds 100
+        } while ([datetime]::UtcNow -lt $Deadline)
+        throw "代理握手超时（$phase），已取消初始化"
+    } finally {
+        if ($proc) {
+            try {
+                # 只取消本次创建的句柄，不依据注册表中的 PID 杀进程。
+                if (!$ready -and !$proc.HasExited) {
+                    $proc.Kill()
+                    [void]$proc.WaitForExit(2000)
+                }
+            } finally { $proc.Dispose() }
+        }
+        foreach ($file in @($tmp, $status, "$status.tmp")) {
+            if ([IO.File]::Exists($file)) {
+                try { [IO.File]::Delete($file) } catch { Write-Warn2 "临时文件清理失败：$file" }
+            }
+        }
+    }
 }
 
-function Start-Fingerprint($P) {
-    $cdpOn = $false
-    $port = 0
-    if ($script:UseCdp) {
-        $port = Get-DebugPort $P.name
-        $cdpOn = $true
-    }
-
-    $argList = New-ChromeArgs $P $cdpOn
-    if ($cdpOn) {
-        $argList = @("--remote-debugging-port=$port", '--remote-allow-origins=*') + $argList
-    }
-
-    Write-Host ''
-    Write-Ok "启动「$($P.name)」"
-    Write-Dim "系统   $($P.system)    region=$($P.region)    lang=$($P.lang)    tz=$($P.timezone)"
-    Write-Dim "UA     $($P.userAgent)"
-    Write-Dim "窗口   $($P.windowSize)  $(if ($P.maximized) { '最大化' })   启动页 $(if ($P.startUrl) { $P.startUrl } else { 'about:blank' })"
-    Write-Dim "指纹   UA/Platform/CH/Timezone/Locale/Screen/WebGL/CPU/Mem  $(if ($cdpOn) { '全部由 CDP 对齐' } else { '仅命令行（部分项无法生效）' })"
-
-    Start-Process -FilePath $script:ChromeExe -ArgumentList $argList | Out-Null
-
-    if ($cdpOn) {
-        $deadline = (Get-Date).AddSeconds(8)
-        while ((Get-Date) -lt $deadline) {
-            Start-Sleep -Milliseconds 250
-            try {
-                $null = Invoke-WebRequest -UseBasicParsing -TimeoutSec 1 `
-                    -Uri "http://127.0.0.1:$port/json/version" -ErrorAction Stop
-                break
-            } catch { }
+function Show-RunningInstance([string]$Path, $P) {
+    if ([IO.File]::Exists($Path)) {
+        try { $run = Read-InstanceJson $Path } catch [IO.FileNotFoundException] {
+            Write-Warn2 '旧实例刚刚退出，请重试。'
+            return
         }
-        Start-Sleep -Milliseconds 400
-        if (Invoke-CdpPatch $P $port) {
-            Write-Dim "CDP 代理已启动（端口 $port），新开标签页同样生效"
+        if ($run.name -ne $P.name -or $run.userDataDir -ne $P.userDataDir -or
+            $run.profileId -ne (Split-Path (Split-Path $Path -Parent) -Leaf)) {
+            throw '运行中的实例记录与当前分身目录或 ID 不符，拒绝复用。请检查复制或迁移情况。'
+        }
+        if (Test-InstanceProcess $run.browserPid $run.browserStarted) {
+            $desc = $run.state
+            if ($desc -eq 'READY' -and !(Test-InstanceProcess $run.agentPid $run.agentStarted)) {
+                $desc = 'DEGRADED（代理已退出）'
+            }
+            Write-Warn2 "「$($run.name)」已运行（PID $($run.browserPid)，$desc）。不会重复启动或挂接代理。"
+            if ($run.reason) { Write-Dim $run.reason }
+            return
+        }
+        if (Test-InstanceProcess $run.agentPid $run.agentStarted) {
+            Write-Warn2 "正在等待旧代理（PID $($run.agentPid)）退出，拒绝启动第二个代理。"
+            return
         }
     }
-    Write-Host ''
+    Write-Warn2 '同一分身正在启动或退出，请稍后再试。'
+}
+
+function Start-Fingerprint($P, [string]$ProjectName) {
+    $runtime = Resolve-ProfileInstance $P $ProjectName
+    $record = Join-Path $runtime 'instance.json'
+    $lock = Open-InstanceLock (Join-Path $runtime 'instance.lock')
+    if (!$lock) { Show-RunningInstance $record $P; return $false }
+    $slot = $null
+    $reservation = $null
+    $browser = $null
+    $run = $null
+    try {
+        if ([IO.File]::Exists($record)) {
+            $old = Read-InstanceJson $record
+            if (Test-InstanceProcess $old.browserPid $old.browserStarted) {
+                Show-RunningInstance $record $P
+                Start-ProfileMonitor
+                return $false
+            }
+            if (Test-InstanceProcess $old.agentPid $old.agentStarted) {
+                throw '旧实例代理仍在退出，拒绝启动第二个代理，请稍后重试'
+            }
+            Complete-Instance $old $runtime
+        }
+        # 等待期间只保留分身锁。取到名额再核对外部实例、预留端口并启动，排队不占用握手时间。
+        $slot = Enter-StartSlot $ProjectName $script:Resources.maxConcurrentStarts
+        $owners = @(Get-BrowserOwners $P.userDataDir)
+        if ($owners.Count) {
+            throw "此目录已有外部或未登记实例（PID $($owners.ProcessId -join ',')），请先关闭它，拒绝复用"
+        }
+
+        $port = 0
+        $reason = '配置已关闭 CDP'
+        if ($script:UseCdp) {
+            $node = Get-NodePath
+            if (!$node) {
+                $reason = '找不到 node.exe，请检查 cdp.nodeExe'
+            } elseif (!(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'cdp-agent.js') -PathType Leaf)) {
+                $reason = '缺少 cdp-agent.js'
+            } else {
+                $reservation = Get-DebugPort
+                $port = $reservation.port
+            }
+        }
+        if (!$port) { Write-Warn2 "DEGRADED：$reason，仅使用命令行参数，平台、CH、时区和页面注入不可用" }
+        $enabled = @(Get-EnabledExtensions $P)
+        $paths = @($enabled | ForEach-Object { $_.path })
+        $line = Join-WindowsArguments @(New-ChromeArgs $P $port $paths)
+        $timeout = Get-TimeoutMs 'startupTimeoutMs' 20000
+        Write-Title "启动「$ProjectName」"
+        Write-Dim "$($P.system) / $($P.region) / $($P.lang) / $($P.timezone)"
+        if ($paths.Count) { Write-Dim "已请求加载 $($paths.Count) 个模板扩展，请在扩展页核对" }
+
+        # 释放预留套接字后仍存在绑定竞争，后续必须验证真实监听 PID 和 CDP 浏览器 PID。
+        if ($reservation) { $reservation.listener.Stop() }
+        $browser = Start-Process -FilePath $script:ChromeExe -ArgumentList $line -PassThru
+        if ($browser.HasExited) { throw '新浏览器进程已退出，拒绝复用旧实例' }
+        $deadline = [datetime]::UtcNow.AddMilliseconds($timeout)
+        $run = [ordered]@{
+            name = $ProjectName; userDataDir = $P.userDataDir
+            profileId = Split-Path $runtime -Leaf
+            runId = [guid]::NewGuid().ToString('N')
+            browserPid = $browser.Id; browserStarted = [string]$browser.StartTime.ToUniversalTime().Ticks
+            port = $port; agentPid = $null; agentStarted = $null
+            # 监控进程可能早已在运行，按本次启动保存分身策略。
+            logging = $script:Logging
+            resources = @{
+                idleTimeoutMinutes = $script:Resources.idleTimeoutMinutes
+                idleAction = $script:Resources.idleAction
+            }
+            state = 'STARTING'; reason = ''
+        }
+        Set-InstanceState $run $runtime 'STARTING'
+        $monitorReady = $true
+        try { Start-ProfileMonitor } catch {
+            $monitorReady = $false
+            Write-Warn2 "内存监控不可用：$($_.Exception.Message)"
+        }
+
+        $owners = @(Get-BrowserOwners $P.userDataDir)
+        if ($owners.Count -ne 1 -or $owners[0].ProcessId -ne $browser.Id -or $browser.HasExited) {
+            throw '新进程与用户数据目录的归属无法确认，已停止初始化'
+        }
+        if ($port) {
+            Wait-DebugListener $browser $port $deadline
+            Invoke-CdpPatch $P $run $runtime $browser $node $deadline
+            Write-Ok "CDP 就绪（READY，端口 $port，代理 PID $($run.agentPid)）"
+        } else {
+            Set-InstanceState $run $runtime 'DEGRADED' $reason
+        }
+        Write-Dim "运行记录：$runtime"
+        return ($run.state -eq 'READY' -and $monitorReady)
+    } catch {
+        if ($run) {
+            Set-InstanceState $run $runtime 'FAILED' $_.Exception.Message
+            Write-Warn2 '初始化失败，未确认 CDP 就绪。请关闭本次浏览器窗口后重试。'
+        }
+        throw
+    } finally {
+        if ($slot) { $slot.Dispose() }
+        if ($reservation) {
+            $reservation.listener.Stop()
+            $reservation.guard.ReleaseMutex()
+            $reservation.guard.Dispose()
+        }
+        if ($browser) { $browser.Dispose() }
+        $lock.Dispose()
+    }
 }
 
 # =====================================================================
@@ -1605,28 +1477,9 @@ function New-RandomProfile([string]$ProjectName) {
 # =====================================================================
 
 function Start-FromSaved([string]$ProjectName) {
-    $dir = Join-Path $script:DataRoot $ProjectName
-    $cfgFile = Join-Path $dir 'profile.json'
-    if (-not (Test-Path -LiteralPath $cfgFile)) {
-        Write-Err2 "找不到配置：$cfgFile"
-        Write-Host '  请先运行 launcher.bat 创建该分身。'
-        Start-Sleep -Seconds 4
-        return
-    }
-    try {
-        $P = Get-Content -LiteralPath $cfgFile -Raw -Encoding UTF8 | ConvertFrom-Json
-    } catch {
-        Write-Err2 "配置损坏：$($_.Exception.Message)"
-        Start-Sleep -Seconds 5
-        return
-    }
-
-    if (-not (Test-Path -LiteralPath $P.userDataDir)) {
-        New-Item -ItemType Directory -Force -Path (Join-Path $dir 'profile') | Out-Null
-        $P.userDataDir = Join-Path $dir 'profile'
-    }
-
-    Start-Fingerprint $P
+    $dir = Get-ProfileDirectory $ProjectName
+    $P = Read-JsonFile (Join-Path $dir 'profile.json')
+    Start-Fingerprint $P $ProjectName
 }
 
 # =====================================================================
@@ -1643,16 +1496,13 @@ function Show-Header {
     Write-Host "   数据目录  $script:DataRoot" -ForegroundColor DarkGray
     $cdpTxt = if ($script:UseCdp) { '开启（UA/Platform/CH/时区/语言/屏幕/WebGL 由 CDP 对齐）' } else { '关闭（仅命令行参数）' }
     Write-Host "   CDP 对齐  $cdpTxt" -ForegroundColor DarkGray
-    $extTxt = if ($script:ExtEnabled) {
-        $tpl = Get-ExtTemplateDir
-        if (Test-Path -LiteralPath $tpl) { "开启（模板 $($script:Cfg.extensions.templateName) 已就绪）" } else { '开启（模板尚未生成，将提示生成）' }
-    } else { '关闭' }
-    Write-Host "   扩展同步  $extTxt" -ForegroundColor DarkGray
+    $extTxt = if ($script:ExtEnabled) { '开启（专用解压扩展模板）' } else { '关闭' }
+    Write-Host "   扩展模板  $extTxt" -ForegroundColor DarkGray
 
     # 角标依赖 CDP 注入，CDP 关闭时无效
-    if ($script:Cfg.envBadge.enabled -and $script:UseCdp) {
+    if ($script:BadgeEnabled -and $script:UseCdp) {
         Write-Host "   环境标记  开启（$($script:Cfg.envBadge.position) 角标显示项目名）" -ForegroundColor DarkGray
-    } elseif ($script:Cfg.envBadge.enabled -and -not $script:UseCdp) {
+    } elseif ($script:BadgeEnabled -and -not $script:UseCdp) {
         Write-Host '   环境标记  已配置但 CDP 关闭，不会生效' -ForegroundColor Yellow
     }
     Write-Host ''
@@ -1678,26 +1528,21 @@ function Show-ExtMenu {
         Show-Extensions
         Write-Host ''
         $items = @(
-            '从源 profile 生成 / 刷新模板'
+            '从专用解压目录生成 / 刷新清单'
             '查看模板明细'
-            '打开模板目录'
+            '打开解压扩展目录'
             '返回'
         )
         $i = Read-Menu -Prompt '请选择' -Items $items -Default 3
         switch ($i) {
             0 {
                 Write-Host ''
-                $ok = New-ExtTemplate -Force
-                if ($ok -and $script:ExtEnabled) {
-                    Write-Ok '之后新建的分身会自动带上这些扩展'
-                }
+                New-ExtTemplate
                 Read-Host '  按回车继续' | Out-Null
             }
             1 { Write-Host ''; Show-Extensions; Read-Host '  按回车继续' | Out-Null }
             2 {
-                $tpl = Get-ExtTemplateDir
-                if (Test-Path -LiteralPath $tpl) { Start-Process explorer.exe $tpl }
-                else { Write-Warn2 '模板不存在' ; Start-Sleep -Seconds 1 }
+                Start-Process explorer.exe -ArgumentList (Join-WindowsArguments @((Get-ExtSource)))
             }
             default { return }
         }
@@ -1706,7 +1551,7 @@ function Show-ExtMenu {
 
 function Show-Existing {
     $dirs = @(Get-ChildItem -LiteralPath $script:DataRoot -Directory -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -ne '_template' })
+        Where-Object { $_.Name -notin '_template','_runtime' })
     if ($dirs.Count -eq 0) { return }
     Write-Host '  已有分身：' -ForegroundColor DarkGray
     foreach ($d in $dirs) {
@@ -1726,7 +1571,8 @@ function Show-Existing {
 # 启动已有分身：列出目录，选一个
 function Start-ExistingMenu {
     $dirs = @(Get-ChildItem -LiteralPath $script:DataRoot -Directory -ErrorAction SilentlyContinue |
-        Where-Object { Test-Path (Join-Path $_.FullName 'profile.json') })
+        Where-Object { $_.Name -notin '_template','_runtime' -and
+            (Test-Path -LiteralPath (Join-Path $_.FullName 'profile.json')) })
     if ($dirs.Count -eq 0) {
         Write-Warn2 '还没有任何分身'
         Start-Sleep -Seconds 2
@@ -1741,8 +1587,20 @@ function Start-ExistingMenu {
     }
     $i = Read-Menu -Prompt '请选择要启动的分身' -Items $items
     if ($i -lt 0) { return }
-    Start-FromSaved $dirs[$i].Name
-    Read-Host '  按回车返回' | Out-Null
+    $ready = Start-FromSaved $dirs[$i].Name
+    Complete-Launch $ready
+}
+
+# 仅本次启动确实就绪时自动退出。等待输入前已释放启动名额、分身锁和端口。
+function Complete-Launch($Ready, [switch]$Shortcut) {
+    if ($script:LauncherDebug -or $script:Logging.level -eq 'debug') {
+        Write-Dim '调试模式已开启，保留启动窗口。'
+    } elseif ($Ready -is [bool] -and $Ready) {
+        if ($script:Resources.autoCloseLauncher) { return }
+        if ($Shortcut) { Start-Sleep -Seconds 1; return }
+        Write-Dim 'resources.autoCloseLauncher 已关闭，保留启动窗口。'
+    }
+    Read-Host '  按回车关闭' | Out-Null
 }
 
 function Main {
@@ -1761,45 +1619,15 @@ function Main {
 
     if ($Launch) {
         if ([string]::IsNullOrWhiteSpace($Name)) {
-            Write-Err2 '缺少分身名称'
-            Start-Sleep -Seconds 2
-            exit 1
+            throw '缺少分身名称'
         }
-        Start-FromSaved $Name
-        Start-Sleep -Seconds 1
+        $ready = Start-FromSaved $Name
+        Complete-Launch $ready -Shortcut
         return
     }
 
     Show-Header
     Show-Existing
-
-    # 扩展模板缺失时提示生成（只在 enabled 时）
-    if ($script:ExtEnabled) {
-        $tpl = Get-ExtTemplateDir
-        if (-not (Test-Path -LiteralPath $tpl)) {
-            Write-Warn2 '扩展同步已开启，但模板还不存在'
-            Write-Dim "源 profile：$($script:Cfg.extensions.sourceProfile)"
-            if (Read-YesNo '现在就生成模板吗？（需要先关闭所有浏览器）' $true) {
-                if (-not (New-ExtTemplate -Force)) {
-                    Write-Warn2 '模板生成失败，本次分身将不带扩展'
-                }
-            }
-            Write-Host ''
-        } elseif ($script:Cfg.extensions.refreshTemplate) {
-            # refreshTemplate = true 时，每次进主菜单都检查源 profile 是否有变化，
-            # 有变化就问是否刷新，避免装完新扩展忘了刷模板。
-            $diff = Get-ExtChanges $tpl
-            if ($diff.changed) {
-                Write-Warn2 "检测到源浏览器的扩展有变化$($diff.detail)"
-                if (Read-YesNo '现在刷新模板吗？（需先关闭所有 Chromium 窗口）' $true) {
-                    if (New-ExtTemplate -Force) {
-                        Write-Ok '模板已刷新，之后新建的分身会带上新扩展'
-                    }
-                }
-                Write-Host ''
-            }
-        }
-    }
 
     $choice = Show-MainMenu
     if ($choice -lt 0) { return }
@@ -1819,16 +1647,10 @@ function Main {
     if ($mode -eq 'random') {
         $P = New-RandomProfile $name
         Save-Profile $P
-        if ($script:ExtEnabled) {
-            # 装扩展必须在浏览器启动前完成
-            if (Install-ExtensionsToProfile $P.userDataDir) {
-                Write-Ok '扩展已同步到该分身'
-            }
-        }
-        Start-Fingerprint $P
-        New-LauncherShortcut $name
-        Write-Ok '创建完成。下次双击 .lnk 即可直接启动。'
-        Read-Host '  按回车关闭'
+        $ready = Start-Fingerprint $P $name
+        $saved = New-LauncherShortcut $name
+        if ($saved) { Write-Ok '创建完成。下次双击 .lnk 即可直接启动。' }
+        Complete-Launch ($ready -and $saved)
         return
     }
 
@@ -1925,7 +1747,7 @@ function Main {
     Write-Host "    UA        $($P.userAgent)"
     Write-Host "    窗口      $(if ($P.maximized) { '最大化启动' } else { $P.windowSize })"
     Write-Host "    启动页    $(if ($P.startUrl) { $P.startUrl } else { 'about:blank' })"
-    Write-Host "    扩展      $(if ($script:ExtEnabled) { '同步（模板：' + $script:Cfg.extensions.templateName + '）' } else { '不同步' })"
+    Write-Host "    扩展      $(if ($script:ExtEnabled) { '按干净模板加载' } else { '不加载模板' })"
     Write-Host ''
     if (-not (Read-YesNo '确认创建并启动？' $true)) {
         Write-Dim '已取消，未写入任何文件。'
@@ -1934,17 +1756,21 @@ function Main {
     }
 
     Save-Profile $P
-    if ($script:ExtEnabled) {
-        if (Install-ExtensionsToProfile $P.userDataDir) {
-            Write-Ok '扩展已同步到该分身'
-        }
-    }
-    Start-Fingerprint $P
-    New-LauncherShortcut $name
+    $ready = Start-Fingerprint $P $name
+    $saved = New-LauncherShortcut $name
 
     Write-Ok '创建完成。'
     Write-Dim "配置：$script:DataRoot\$name\profile.json"
-    Read-Host '  按回车关闭'
+    Complete-Launch ($ready -and $saved)
 }
 
-Main
+# 允许无浏览器回归测试只载入函数定义。
+if ($MyInvocation.InvocationName -eq '.') { return }
+try {
+    Main
+} catch {
+    Write-Err2 $_.Exception.Message
+    # launcher.bat 会在非零退出码时暂停。直接用 -File 启动时由脚本等待。
+    if (!$FromBatch) { Read-Host '  按回车关闭' | Out-Null }
+    exit 1
+}

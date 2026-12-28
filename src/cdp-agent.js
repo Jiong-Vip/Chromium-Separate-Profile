@@ -12,13 +12,7 @@
 //      WebGL vendor / renderer
 //      hardwareConcurrency / deviceMemory
 //
-//  时序（关键：addScriptToEvaluateOnNewDocument 只对新文档生效）：
-//      1. attach 到页面 session
-//      2. 立刻下发 UA / CH / Timezone / Locale（这些命令即时生效）
-//      3. 注册注入脚本（screen / webgl / hardware）
-//      4. reload 一次，让页面运行在注入脚本之下
-//      5. 如果是空白页且配置了 startUrl，reload 后导航到目标页
-//
+//  只在浏览器 PID 校验通过后挂载。启动目标初始化成功且有主页面后才回报 READY。
 //  用法：node cdp-agent.js <payload.json>
 // =====================================================================
 
@@ -26,6 +20,8 @@
 
 const http = require('http');
 const fs = require('fs');
+const path = require('path');
+const { createLogger } = require('./logging');
 
 const payloadPath = process.argv[2];
 if (!payloadPath) {
@@ -38,32 +34,145 @@ try {
   // 去掉可能的 BOM，PS 5.1 的 Set-Content -Encoding UTF8 会加
   const raw = fs.readFileSync(payloadPath, 'utf8').replace(/^﻿/, '');
   cfg = JSON.parse(raw);
-} catch (e) {
-  console.error('bad payload: ' + e.message);
+} catch {
+  // JSON 语法错误可能包含原始启动 URL 或定位片段。
+  console.error('bad payload');
   process.exit(2);
 }
 
-const PORT = String(cfg.port);
-const LOG_PATH = payloadPath + '.log';
+const statusPath = payloadPath + '.status';
+const { log, clean } = createLogger(path.join(path.dirname(payloadPath), 'agent.log'), cfg.runId, cfg.logging);
+let state;
+let startupTimer;
+let ws;
+let nextId = 0;
+const connection = new AbortController();
+const targets = new Map();
+const sessions = new Map();
+const pending = new Map();
+// 给已暂停的目标留出放行余量，避免普通初始化命令占满所有名额。
+const MAX_PENDING = 256;
+const RESUME_SLOTS = 16;
+const RESUME = 'Runtime.runIfWaitingForDebugger';
 
-function log(msg) {
-  try {
-    fs.appendFileSync(LOG_PATH, `[${new Date().toISOString()}] ${msg}\n`);
-  } catch (_) {}
+function report(next, reason = '') {
+  // 运行标识、浏览器和代理 PID 三者必须与本次启动一致。
+  const data = {
+    runId: cfg.runId, browserPid: cfg.browserPid, agentPid: process.pid,
+    state: next, reason: clean(reason), utc: new Date().toISOString(),
+  };
+  fs.writeFileSync(statusPath + '.tmp', JSON.stringify(data));
+  fs.renameSync(statusPath + '.tmp', statusPath);
+  state = next;
+  log(next === 'FAILED' ? 'error' : 'info', next + (reason ? ' ' + reason : ''));
 }
 
-function httpGet(path) {
+// 回包、发送失败、超时和主动取消都只结算一次，迟到的回包直接忽略。
+function settle(id, error, result) {
+  const item = pending.get(id);
+  if (!item) return;
+  pending.delete(id);
+  clearTimeout(item.timer);
+  if (error) item.reject(error);
+  else item.resolve(result);
+}
+
+function cancelPending(matches, error) {
+  for (const [id, item] of pending) {
+    if (matches(item)) settle(id, error);
+  }
+}
+
+function endInitialization(target) {
+  clearTimeout(target.initTimer);
+  target.initTimer = undefined;
+}
+
+function forgetTarget(target) {
+  endInitialization(target);
+  target.phase = 'detached';
+  targets.delete(target.id);
+  for (const id of target.sessionIds) sessions.delete(id);
+  target.sessionIds.clear();
+  target.paused.clear();
+}
+
+function stop(error) {
+  if (connection.signal.aborted) return;
+  connection.abort(error);
+  clearTimeout(startupTimer);
+  startupTimer = undefined;
+  for (const target of targets.values()) forgetTarget(target);
+  cancelPending(() => true, error);
+  if (state !== 'READY') {
+    try { report('FAILED', error.message); } catch (e) { log('error', 'status: ' + e.message); }
+  } else {
+    log(error.message === 'browser WebSocket closed' ? 'info' : 'warn', 'disconnected: ' + error.message);
+  }
+  // 结束当前连接会让 Chromium 放行仍在等待调试器的目标。
+  process.exit(state === 'READY' ? 0 : 1);
+}
+
+function checkDeadline() {
+  if (state !== 'READY' && Date.now() >= cfg.deadlineUtcMs) {
+    throw new Error('CDP startup timeout');
+  }
+}
+
+function getJson(path, limit) {
   return new Promise((resolve, reject) => {
-    const req = http.get({ host: '127.0.0.1', port: PORT, path }, (res) => {
-      let d = '';
-      res.on('data', (c) => (d += c));
+    const req = http.get({
+      host: '127.0.0.1', port: cfg.port, path, agent: false, signal: connection.signal,
+    }, (res) => {
+      let data = '';
+      res.setEncoding('utf8');
+      res.on('error', reject);
+      res.on('data', (chunk) => {
+        data += chunk;
+        if (data.length > limit) req.destroy(new Error('invalid endpoint response: ' + path));
+      });
       res.on('end', () => {
-        try { resolve(JSON.parse(d)); } catch (e) { reject(e); }
+        try {
+          if (res.statusCode !== 200) throw new Error('CDP HTTP ' + res.statusCode);
+          resolve(JSON.parse(data));
+        } catch (e) { reject(e); }
       });
     });
     req.on('error', reject);
-    req.setTimeout(3000, () => req.destroy(new Error('http timeout')));
+    req.setTimeout(cfg.commandTimeoutMs, () => req.destroy(new Error('CDP HTTP timeout')));
   });
+}
+
+function send(method, params = {}, sessionId, targetId = params.targetId) {
+  return new Promise((resolve, reject) => {
+    connection.signal.throwIfAborted();
+    checkDeadline();
+    const limit = method === RESUME ? MAX_PENDING : MAX_PENDING - RESUME_SLOTS;
+    if (pending.size >= limit) {
+      const error = new Error('CDP pending limit ' + limit + ': ' + method);
+      // 连放行命令也无法发送时，断开连接让浏览器解除暂停。
+      if (method === RESUME) stop(error);
+      throw error;
+    }
+    const id = ++nextId;
+    const timer = setTimeout(() => settle(id, new Error('timeout: ' + method)), cfg.commandTimeoutMs);
+    pending.set(id, { resolve, reject, timer, method, sessionId, targetId });
+    try {
+      ws.send(JSON.stringify({ id, method, params, sessionId }));
+    } catch (e) {
+      settle(id, e);
+    }
+  });
+}
+
+async function getEndpoint() {
+  const { webSocketDebuggerUrl: url } = await getJson('/json/version', 65536);
+  const prefix = `ws://127.0.0.1:${cfg.port}/devtools/browser/`;
+  if (typeof url !== 'string' || !url.startsWith(prefix) ||
+      !/^[a-z0-9-]+$/i.test(url.slice(prefix.length))) {
+    throw new Error('CDP endpoint is not the expected local browser');
+  }
+  return url;
 }
 
 // ---------------------------------------------------------------------
@@ -110,15 +219,11 @@ function buildMetadata() {
 // ---------------------------------------------------------------------
 //  环境标记角标
 //
-//  为什么用注入而不是扩展：
-//    - 扩展会多一个可探测的 ID（站点可 fetch chrome-extension://<id>/...）
-//    - 扩展图标本身也让各分身外观一致度变高
-//  用 CDP 注入 DOM 元素，页面侧看不到扩展痕迹。
-//  但它确实会出现在 DOM 里，所以可以一键关闭。
+//  角标内容对网页可见。只有显式开启时才生成脚本。
 // ---------------------------------------------------------------------
 function buildBadgeScript() {
   const b = cfg.badge;
-  if (!b || !b.enabled) return '';
+  if (b?.enabled !== true) return '';
 
   const pos = b.position || 'top-left';
   const posCss = {
@@ -135,24 +240,32 @@ function buildBadgeScript() {
   const opacity = Number.isFinite(op) ? op : 0.85;
 
   return `(() => {
-  // 注意：这个脚本会在 document_start 执行，此时 document.body 还不存在。
-  // 所以不能在这里设标记就返回——必须等 DOM 就绪后再挂载并设标记。
   if (window.__fpBadgeInstalled) return;
 
   const LABEL = ${JSON.stringify(label)};
   const SUB   = ${JSON.stringify(sub)};
   if (!LABEL) return;
 
+  let fallback;
+  let active = true;
+  function cancelMount() {
+    active = false;
+    window.__fpBadgeInstalled = false;
+    clearTimeout(fallback);
+    document.removeEventListener('DOMContentLoaded', mount);
+    window.removeEventListener('pagehide', cancelMount);
+  }
+
   function mount() {
-    if (document.getElementById('__fp_badge_host')) {
-      window.__fpBadgeInstalled = true;
+    if (!active) return;
+    const parent = document.body || document.documentElement;
+    if (!parent) {
+      if (document.readyState !== 'loading') cancelMount();
       return;
     }
-    const host = document.documentElement;
-    const parent = document.body || host;
-    if (!parent) {
-      // 极端情况下两者都没有，等下一个 tick
-      setTimeout(mount, 30);
+    cancelMount();
+    if (document.getElementById('__fp_badge_host')) {
+      window.__fpBadgeInstalled = true;
       return;
     }
 
@@ -177,10 +290,12 @@ function buildBadgeScript() {
     window.__fpBadgeInstalled = true;
   }
 
-  if (document.readyState === 'loading') {
+  // 重挂时复用本次挂载。只兜底一次，不在缺少根节点的文档中不断轮询。
+  window.__fpBadgeInstalled = true;
+  if (document.readyState === 'loading' || !(document.body || document.documentElement)) {
     document.addEventListener('DOMContentLoaded', mount, { once: true });
-    // 兜底：DOMContentLoaded 在极端 SPA 情况下可能不触发
-    setTimeout(mount, 800);
+    window.addEventListener('pagehide', cancelMount, { once: true });
+    fallback = setTimeout(mount, 800);
   } else {
     mount();
   }
@@ -295,6 +410,9 @@ function buildInitScript() {
   // 目的只是“位置信息看起来合理”，不追求通过深度检测。
   if (CFG.geo && typeof navigator !== 'undefined' && navigator.geolocation) {
     const G = CFG.geo;
+    // 同一文档重挂时复用原实现，否则新的 clearWatch 无法取消旧的监听。
+    const installed = Symbol.for('cdp-agent.geolocation');
+    if (navigator.geolocation[installed]) return;
 
     // 用 IIFE 定义，让函数有原生风格的名字，避免 toString 暴露 "fake" 字样
     const makeGeolocation = (G) => {
@@ -315,33 +433,61 @@ function buildInitScript() {
         return { coords, timestamp: Date.now() };
       };
 
-      const watchTimers = new Map();
+      const requests = new Map();
       let watchSeq = 0;
+      let active = true;
+
+      function schedule(id, request, delay) {
+        const timer = setTimeout(() => {
+          if (!active || request.timer !== timer || !requests.has(id)) return;
+          if (!request.repeat) requests.delete(id);
+          const { success } = request;
+          try { success(makePosition()); } catch (_) {}
+          // 回调本身也可能 clearWatch 或离开页面。每个监听最多只有一个计时器。
+          if (active && request.timer === timer && requests.has(id)) schedule(id, request, 5000);
+        }, delay);
+        request.timer = timer;
+      }
+
+      function start(success, repeat) {
+        if (!active || typeof success !== 'function') return 0;
+        const id = repeat ? --watchSeq : Symbol();
+        const request = { success, repeat };
+        requests.set(id, request);
+        schedule(id, request, 50 + Math.floor(Math.random() * 250));
+        return id;
+      }
 
       // 用具名函数表达式 + 显式 name，让 toString 的头部看起来正常
       const getCurrentPosition = function getCurrentPosition(success, error, options) {
-        if (typeof success !== 'function') return;
-        const delay = 50 + Math.floor(Math.random() * 250);
-        setTimeout(() => {
-          try { success(makePosition()); } catch (_) {}
-        }, delay);
+        start(success, false);
       };
 
       const watchPosition = function watchPosition(success, error, options) {
-        if (typeof success !== 'function') return 0;
-        getCurrentPosition(success, error, options);
-        const id = --watchSeq;          // 负数，与真实实现的计数器区分
-        const timer = setInterval(() => {
-          try { success(makePosition()); } catch (_) {}
-        }, 5000);
-        watchTimers.set(id, timer);
-        return id;
+        return start(success, true);
       };
 
       const clearWatch = function clearWatch(id) {
-        const t = watchTimers.get(id);
-        if (t !== undefined) { clearInterval(t); watchTimers.delete(id); }
+        const request = requests.get(id);
+        if (!request) return;
+        clearTimeout(request.timer);
+        requests.delete(id);
       };
+
+      window.addEventListener('pagehide', event => {
+        active = false;
+        for (const [id, request] of requests) {
+          clearTimeout(request.timer);
+          request.timer = undefined;
+          if (!event.persisted || !request.repeat) requests.delete(id);
+        }
+      });
+      // 进入前进后退缓存时只保留监听及其 ID，恢复后再计时。
+      window.addEventListener('pageshow', event => {
+        if (active || !event.persisted) return;
+        active = true;
+        for (const [id, request] of requests) schedule(id, request, 5000);
+      });
 
       return { getCurrentPosition, watchPosition, clearWatch };
     };
@@ -364,6 +510,7 @@ function buildInitScript() {
         configurable: true, writable: true, enumerable: true,
         value: impl.clearWatch,
       });
+      Object.defineProperty(navigator.geolocation, installed, { value: true });
     } catch (_) {}
   }
 })();`;
@@ -372,227 +519,325 @@ function buildInitScript() {
 // ---------------------------------------------------------------------
 //  主流程
 // ---------------------------------------------------------------------
+function isDocument(info) {
+  return info.type === 'page' || info.type === 'iframe';
+}
+
+function isTopLevelPage(info) {
+  return info.type === 'page' && !info.subtype && !info.parentFrameId && !info.parentId;
+}
+
+function isStandalonePage(info) {
+  return isTopLevelPage(info) && !info.openerId && !info.openerFrameId;
+}
+
 async function main() {
-  const ver = await httpGet('/json/version');
-  const wsUrl = ver.webSocketDebuggerUrl;
-  log('browser=' + ver.Browser + ' ws=' + wsUrl);
+  report('STARTING');
+  if (!Number.isInteger(cfg.browserPid) || cfg.browserPid <= 0 ||
+      !Number.isInteger(cfg.port) || cfg.port < 1 || cfg.port > 65535 ||
+      !cfg.runId || !Number.isSafeInteger(cfg.deadlineUtcMs) ||
+      !Number.isInteger(cfg.commandTimeoutMs) || cfg.commandTimeoutMs <= 0) {
+    throw new Error('missing or invalid instance identity / timeout');
+  }
+  if (typeof WebSocket !== 'function') throw new Error('Node.js lacks WebSocket support');
+  checkDeadline();
+  startupTimer = setTimeout(() => stop(new Error('CDP startup timeout: ' + state)),
+    cfg.deadlineUtcMs - Date.now());
+  const endpoint = await getEndpoint();
+  checkDeadline();
+  ws = new WebSocket(endpoint);
+  const { signal } = connection;
+  ws.addEventListener('close', () => stop(new Error('browser WebSocket closed')), { signal });
+  ws.addEventListener('error', () => stop(new Error('browser WebSocket error')), { signal });
+  await new Promise((resolve) => ws.addEventListener('open', resolve, { once: true, signal }));
+  report('CONNECTED');
 
-  const ws = new WebSocket(wsUrl);
-  await new Promise((resolve, reject) => {
-    ws.addEventListener('open', resolve, { once: true });
-    ws.addEventListener('error', () => reject(new Error('ws connect failed')), { once: true });
-  });
+  const metadata = buildMetadata();
+  // 连接建立时确定注册列表。关闭角标时页面和 iframe 只收到基础脚本。
+  const scripts = [buildInitScript(), buildBadgeScript()].filter(Boolean);
+  let attachmentsComplete = false;
 
-  let nextId = 0;
-  const pending = new Map();
+  // /json/list 使用 id，附加事件使用 targetId。每次断开后重挂都创建新记录，
+  // 旧命令的回包不能推进新周期，更不能对新会话执行导航。
+  function discover(info) {
+    const id = info.targetId || info.id;
+    if (!id) throw new Error('missing CDP target ID');
+    if (!targets.has(id)) {
+      targets.set(id, {
+        id, info, phase: 'discovered', role: info.type === 'iframe' ? 'iframe' : 'new',
+        sessionIds: new Set(), paused: new Set(), resuming: 0,
+      });
+    }
+    return targets.get(id);
+  }
 
-  function send(method, params, sessionId) {
-    return new Promise((resolve, reject) => {
-      const id = ++nextId;
-      const timer = setTimeout(() => {
-        if (pending.has(id)) {
-          pending.delete(id);
-          reject(new Error('timeout: ' + method));
-        }
-      }, 6000);
-      pending.set(id, { resolve, reject, timer });
-      const msg = { id, method, params: params || {} };
-      if (sessionId) msg.sessionId = sessionId;
-      try {
-        ws.send(JSON.stringify(msg));
-      } catch (e) {
-        clearTimeout(timer);
-        pending.delete(id);
-        reject(e);
-      }
+  function checkReady() {
+    if (!attachmentsComplete || state !== 'INITIALIZING') return;
+    let hasPage = false;
+    for (const target of targets.values()) {
+      if (target.phase !== 'ready' || target.resuming) return;
+      if (isTopLevelPage(target.info)) hasPage = true;
+    }
+    if (!hasPage) return;
+    checkDeadline();
+    report('READY');
+    clearTimeout(startupTimer);
+    startupTimer = undefined;
+  }
+
+  function releaseDebugger(sessionId, targetId) {
+    for (const item of pending.values()) {
+      if (item.sessionId === sessionId && item.method === RESUME) return;
+    }
+    send(RESUME, {}, sessionId, targetId).catch(e => {
+      if (e.name !== 'AbortError') log('warn', e.message);
     });
   }
 
-  const metadata = buildMetadata();
-  const initScript = buildInitScript();
-  const badgeScript = buildBadgeScript();
-  // 副作用（导航到启动页 / reload）每个 target 只做一次。
-  // 但 overrides 每次 attach、每次主框架导航都要重发：跨进程导航会建新 renderer，
-  // 旧的 setUserAgentOverride 不会自动跟过去，platform 会悄悄变回真实值。
-  const sideEffectDone = new Set();
-  const injectedSessions = new Set();
-  const sessionTarget = new Map();   // sessionId -> targetId
-
-  // 幂等：可能被反复调用，重复调无害
-  async function applyOverrides(sessionId) {
-    await send('Network.setUserAgentOverride', {
-      userAgent: cfg.userAgent,
-      acceptLanguage: cfg.acceptLanguage,
-      platform: cfg.platform,
-      userAgentMetadata: metadata,
-    }, sessionId).catch((e) => log('  UA fail: ' + e.message));
-
-    if (cfg.timezone) {
-      await send('Emulation.setTimezoneOverride', { timezoneId: cfg.timezone }, sessionId)
-        .catch((e) => log('  tz fail: ' + e.message));
+  function releaseTarget(targetId, ownerDetached = false) {
+    // 补挂命令没有 sessionId，非文档目标没有本地记录，两者仍须按 targetId 取消。
+    if (!targetId) return;
+    cancelPending(item => item.targetId === targetId, new DOMException('target released', 'AbortError'));
+    const target = targets.get(targetId);
+    if (!target) return;
+    // 仅主会话断开时，其他会话可能还在等注册。目标已销毁时不再发送命令。
+    if (ownerDetached && !target.registrationEnded) {
+      for (const id of target.paused) {
+        if (id !== target.sessionId) releaseDebugger(id, targetId);
+      }
     }
-    if (cfg.locale) {
-      await send('Emulation.setLocaleOverride', { locale: cfg.locale }, sessionId)
-        .catch((e) => {
-          if (!/already in effect/.test(e.message)) log('  locale fail: ' + e.message);
-        });
+    forgetTarget(target);
+    if (state !== 'READY' && (target.role === 'launch' || target.role === 'restored')) {
+      return stop(new Error('startup page detached during initialization: ' + target.id));
     }
-    if (cfg.hardware && cfg.hardware.cores) {
-      await send('Emulation.setHardwareConcurrencyOverride', {
-        hardwareConcurrency: cfg.hardware.cores,
-      }, sessionId).catch(() => {});
+    checkReady();
+  }
+
+  function detach(sessionId) {
+    if (!sessionId) return;
+    const target = sessions.get(sessionId);
+    if (target?.sessionId === sessionId) return releaseTarget(target.id, true);
+    sessions.delete(sessionId);
+    target?.sessionIds.delete(sessionId);
+    target?.paused.delete(sessionId);
+    cancelPending(item => item.sessionId === sessionId, new DOMException('session detached', 'AbortError'));
+  }
+
+  function fail(target, reason) {
+    if (target.phase === 'detached' || target.phase === 'failed') return;
+    endInitialization(target);
+    // 活着的失败会话仍需去重。分离前不重试，也不保留未完成的初始化命令。
+    target.phase = 'failed';
+    cancelPending(item => item.targetId === target.id, reason);
+    const error = new Error('target ' + target.id + ' initialization failed: ' + reason.message);
+    if (state !== 'READY') stop(error);
+    else log('error', error.message);
+  }
+
+  async function resume(target, sessionId) {
+    target.resuming++;
+    try {
+      await send(RESUME, {}, sessionId, target.id);
+    } catch (e) {
+      if (sessions.get(sessionId) === target) throw e;
+    } finally {
+      target.resuming--;
     }
   }
 
-  // ------------------------------------------------------------------
-  //  定位：见 buildInitScript 里的“定位”段。
-  //  采用页面脚本层伪装，不需要权限、不需要安全源、不改变
-  //  navigator.permissions 的状态，http:// 与 about:blank 同样生效。
-  // ------------------------------------------------------------------
+  function command(target, method, params) {
+    if (target.phase !== 'initializing') throw new Error('target detached: ' + target.id);
+    return send(method, params, target.sessionId, target.id);
+  }
 
-
-  // 对一个会话：先即时下发，再注册注入，然后让注入生效
-  async function customize(sessionId, info) {
-    const type = info ? info.type : '?';
-    const url = (info && info.url) || '';
-    // Target.attachedToTarget 给的是 targetId；/json/list 给的是 id
-    const targetId = (info && (info.targetId || info.id)) || '';
-    if (targetId) sessionTarget.set(sessionId, targetId);
-
-    // 只处理页面类目标。service_worker / browser_ui 不做页面注入
-    const isPage = type === 'page' || type === 'iframe';
-    log(`customize ${type} ${url}`);
-
-    await send('Network.enable', {}, sessionId).catch(() => {});
-    await send('Page.enable', {}, sessionId).catch(() => {});
-
-    // --- 即时命令，幂等，每次 attach 都发 ---
-    await applyOverrides(sessionId);
-
-    if (!isPage) return;
-
-    // --- 注入脚本：每个 session 注册一次即可（对之后的新文档生效）---
-    if (!injectedSessions.has(sessionId)) {
-      injectedSessions.add(sessionId);
-      await send('Page.addScriptToEvaluateOnNewDocument', { source: initScript }, sessionId)
-        .catch((e) => log('  inject fail: ' + e.message));
-      if (badgeScript) {
-        await send('Page.addScriptToEvaluateOnNewDocument', { source: badgeScript }, sessionId)
-          .catch((e) => log('  badge inject fail: ' + e.message));
+  async function registerScripts(target) {
+    for (const source of scripts) {
+      const method = 'Page.addScriptToEvaluateOnNewDocument';
+      // 已有文档尽量立即执行，新文档仍使用同一份注册。暂停中的页面先注册再放行。
+      const params = target.paused.size ? { source } : { source, runImmediately: true };
+      let result;
+      try {
+        result = await command(target, method, params);
+      } catch (e) {
+        // 旧协议明确拒绝可选参数时才重试，超时或未返回标识时不能猜测注册失败。
+        if (!params.runImmediately || e.code !== -32602) throw e;
+        result = await command(target, method, { source });
+      }
+      if (typeof result?.identifier !== 'string' || !result.identifier) {
+        throw new Error('script registration was not confirmed');
       }
     }
   }
 
-  // 副作用：只对“页面”执行一次
-  async function doSideEffect(sessionId, url) {
-    const targetId = sessionTarget.get(sessionId) || sessionId;
-    if (sideEffectDone.has(targetId)) return;
-    // 只有真正注册过注入脚本的页面会话才需要 reload/navigate。
-    // service_worker / browser_ui / other 没有 Page 域，调用会直接报
-    // "Page.reload wasn't found"，之前日志里刷了 11 次就是这个原因。
-    if (!injectedSessions.has(sessionId)) return;
-    sideEffectDone.add(targetId);
+  async function applyPageAction(target) {
+    const { role, info, initialUrl, paused } = target;
+    if (!isStandalonePage(info) || info.url !== initialUrl) return;
+    const navigate = role === 'launch' && cfg.startUrl && cfg.startUrl !== 'about:blank';
+    const reload = role === 'restored' && cfg.reloadRestoredPages === true &&
+      !paused.size && /^https?:\/\//i.test(initialUrl);
+    if (!navigate && !reload) return;
 
-    const isBlank = url === '' || url === 'about:blank';
-
-    // 情况 1：配置了启动页，且当前还是空白页 → 直接导航。
-    // navigate 会创建新文档，注入脚本对新文档生效。
-    if (cfg.startUrl && isBlank) {
-      await send('Page.navigate', { url: cfg.startUrl }, sessionId)
-        .catch((e) => log('  nav fail: ' + e.message));
-      log('  navigated -> ' + cfg.startUrl);
-      return;
-    }
-
-    // 情况 2：其余所有情况都必须 reload 一次。
-    // 原因：addScriptToEvaluateOnNewDocument 只对之后创建的文档生效，
-    // 当前这个已存在的文档里还没有 WebGL / screen 补丁。
-    // 不 reload 的话，WebGL 会漏出本机真实的 GPU（这是实测发现的漏洞）。
-    // 包含：空白页、会话恢复出来的旧标签页。
-    try {
-      await send('Page.reload', { ignoreCache: false }, sessionId);
-      log('  reloaded (' + (url || 'blank') + ') to apply injection');
-    } catch (e) {
-      log('  reload fail: ' + e.message);
+    // 快照之后可能发生用户导航。手动挂载的返回值也可能不含 opener 等信息。
+    const { targetInfo } = await command(target, 'Target.getTargetInfo', { targetId: target.id });
+    if (targetInfo?.targetId !== target.id) throw new Error('could not confirm page identity');
+    if (!isStandalonePage(targetInfo) || targetInfo.url !== initialUrl) return;
+    if (navigate) {
+      const result = await command(target, 'Page.navigate', { url: cfg.startUrl });
+      if (result.errorText) throw new Error('Page.navigate: ' + result.errorText);
+    } else {
+      const { frameTree } = await command(target, 'Page.getFrameTree');
+      const frame = frameTree?.frame;
+      if (paused.size || !frame?.loaderId || frame.parentId || frame.url !== initialUrl) return;
+      await command(target, 'Page.reload', {
+        ignoreCache: false, loaderId: frame.loaderId, checkForRepost: true,
+      });
     }
   }
 
+  async function initialize(target) {
+    try {
+      // 只消费命令回包，不订阅 Network / Page / Runtime 的事件流。
+      await command(target, 'Network.setUserAgentOverride', {
+        userAgent: cfg.userAgent,
+        acceptLanguage: cfg.acceptLanguage,
+        platform: cfg.platform,
+        userAgentMetadata: metadata,
+      });
+      if (cfg.timezone) {
+        await command(target, 'Emulation.setTimezoneOverride', { timezoneId: cfg.timezone });
+      }
+      if (cfg.locale) {
+        await command(target, 'Emulation.setLocaleOverride', { locale: cfg.locale });
+      }
+      if (cfg.hardware && cfg.hardware.cores) {
+        await command(target, 'Emulation.setHardwareConcurrencyOverride', {
+          hardwareConcurrency: cfg.hardware.cores,
+        });
+      }
+      await registerScripts(target);
+    } finally {
+      // 重复挂载也可能暂停目标。在所有注册命令结束前不允许副会话抢先放行。
+      target.registrationEnded = true;
+      // 总超时会取消正在等待的命令，仍需放行尚存的暂停会话。
+      if (target.phase !== 'detached') {
+        await Promise.all(Array.from(target.paused, id => resume(target, id)));
+      }
+    }
+    if (target.phase !== 'initializing') return;
+    if (target.role === 'launch' || target.role === 'restored') await applyPageAction(target);
+    if (target.phase !== 'initializing') return;
+    endInitialization(target);
+    target.phase = 'ready';
+    checkReady();
+  }
+
+  function attach(info, sessionId, waitingForDebugger) {
+    if (!sessionId) throw new Error('missing CDP session ID');
+    if (!isDocument(info)) {
+      if (waitingForDebugger) releaseDebugger(sessionId, info.targetId);
+      return;
+    }
+    const target = sessions.get(sessionId) || discover(info);
+    sessions.set(sessionId, target);
+    target.sessionIds.add(sessionId);
+    if (target.sessionId === sessionId && info.targetId) target.info = info;
+    // 手动挂载回包不含暂停状态。同一 session 的通知可能在回包之后才到。
+    if (waitingForDebugger && !target.paused.has(sessionId)) {
+      target.paused.add(sessionId);
+      if (target.registrationEnded) {
+        resume(target, sessionId).then(checkReady, e => fail(target, e));
+      }
+    }
+    if (target.phase !== 'discovered') return;
+    target.info = info;
+    target.sessionId = sessionId;
+    target.phase = 'initializing';
+    // READY 后新标签也有整个初始化流程的时限，逐条回包不能无限延长它。
+    target.initTimer = setTimeout(() => fail(target, new Error('initialization timeout')),
+      3 * cfg.commandTimeoutMs);
+    initialize(target).catch(e => fail(target, e));
+  }
+
+  let verified = false;
   ws.addEventListener('message', (ev) => {
     let msg;
     try { msg = JSON.parse(ev.data); } catch (_) { return; }
-
-    if (msg.id && pending.has(msg.id)) {
-      const p = pending.get(msg.id);
-      pending.delete(msg.id);
-      clearTimeout(p.timer);
-      if (msg.error) p.reject(new Error(msg.error.message));
-      else p.resolve(msg.result);
+    if (msg.id !== undefined) {
+      const item = pending.get(msg.id);
+      if (!item) return;
+      if (msg.error) {
+        const error = new Error(item.method + ': ' + msg.error.message);
+        error.code = msg.error.code;
+        settle(msg.id, error);
+      } else settle(msg.id, null, msg.result);
       return;
     }
-
-    if (msg.method === 'Target.targetDestroyed') {
-      sideEffectDone.delete(msg.params.targetId);
-    } else if (msg.method === 'Target.attachedToTarget') {
-      const { sessionId, targetInfo } = msg.params;
-      customize(sessionId, targetInfo)
-        .then(() => doSideEffect(sessionId, (targetInfo && targetInfo.url) || ''))
-        .then(() => send('Runtime.runIfWaitingForDebugger', {}, sessionId).catch(() => {}))
-        .catch((e) => log('customize err: ' + e.message));
+    if (!verified) return;
+    if (msg.method === 'Target.attachedToTarget') {
+      const { sessionId, targetInfo, waitingForDebugger } = msg.params;
+      attach(targetInfo, sessionId, waitingForDebugger);
     } else if (msg.method === 'Target.detachedFromTarget') {
-      injectedSessions.delete(msg.params.sessionId);
-      sessionTarget.delete(msg.params.sessionId);
+      detach(msg.params.sessionId);
+    } else if (msg.method === 'Target.targetDestroyed') {
+      releaseTarget(msg.params.targetId);
     }
-  });
+  }, { signal });
 
-  // 浏览器级自动挂载：之后每个页面都会先被暂停、定制、再放行
-  await send('Target.setAutoAttach', {
-    autoAttach: true,
-    waitForDebuggerOnStart: true,
-    flatten: true,
-  });
-  log('autoAttach armed');
-
-  // 定位由页面注入脚本处理，这里无需再做 browser 级操作
-  // 已存在的页面（首页通常在挂载前就已创建）
-  try {
-    const list = await httpGet('/json/list');
-    for (const t of list) {
-      if (t.type !== 'page' && t.type !== 'iframe') continue;
-      await send('Target.attachToTarget', { targetId: t.id, flatten: true })
-        .then(async (r) => {
-          if (!r || !r.sessionId) return;
-          if (injectedSessions.has(r.sessionId)) return;
-          injectedSessions.add(r.sessionId);
-          sessionTarget.set(r.sessionId, t.id);
-          await send('Network.enable', {}, r.sessionId).catch(() => {});
-          await send('Page.enable', {}, r.sessionId).catch(() => {});
-          await applyOverrides(r.sessionId);
-          await send('Page.addScriptToEvaluateOnNewDocument', { source: initScript }, r.sessionId)
-            .catch((e) => log('  inject fail: ' + e.message));
-          if (badgeScript) {
-            await send('Page.addScriptToEvaluateOnNewDocument', { source: badgeScript }, r.sessionId)
-              .catch((e) => log('  badge inject fail: ' + e.message));
-          }
-          await doSideEffect(r.sessionId, t.url || '');
-        })
-        .catch(() => {});
-    }
-  } catch (e) {
-    log('initial list fail: ' + e.message);
+  // 在实际 WebSocket 上复核归属，防止探测后端口被另一个浏览器接管。
+  const { processInfo } = await send('SystemInfo.getProcessInfo');
+  const browsers = processInfo.filter(p => p.type === 'browser');
+  if (browsers.length !== 1 || browsers[0].id !== cfg.browserPid) {
+    throw new Error('CDP browser PID mismatch, refusing to attach');
   }
-
-  process.on('uncaughtException', (e) => log('uncaught: ' + e.message));
-  process.on('unhandledRejection', (e) => log('unhandled: ' + (e && e.message)));
-
-  ws.addEventListener('close', () => {
-    log('browser closed, agent exit');
-    process.exit(0);
-  });
-
-  log('ready');
+  report('INITIALIZING');
+  // 在启用自动挂载前固定启动快照。之后出现的空白标签没有启动页资格。
+  let list;
+  try {
+    list = await getJson('/json/list', 4 * 1024 * 1024);
+    if (!Array.isArray(list)) throw new Error('invalid CDP target list');
+  } catch (e) {
+    log('warn', '/json/list failed, using Target.getTargets: ' + e.message);
+    list = (await send('Target.getTargets')).targetInfos;
+  }
+  for (const info of list) {
+    if (isDocument(info)) discover(info);
+  }
+  const pages = [...targets.values()].filter(t => t.info.type === 'page');
+  log('debug', 'startup snapshot: ' + pages.length + ' pages, ' + targets.size + ' documents');
+  for (const target of pages) {
+    target.initialUrl = target.info.url;
+    target.role = pages.length === 1 && isStandalonePage(target.info) && target.initialUrl === 'about:blank'
+      ? 'launch' : 'restored';
+  }
+  verified = true;
+  // 唯一订阅：挂载事件用于初始化新文档，分离事件用于回收。若收到销毁通知
+  // 也按目标回收，无需开启 Target.setDiscoverTargets 订阅所有目标的变化。
+  const autoAttach = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true };
+  try {
+    await send('Target.setAutoAttach', {
+      ...autoAttach, filter: [{ type: 'page' }, { type: 'iframe' }, { exclude: true }],
+    });
+  } catch (e) {
+    if (e.code !== -32602) throw e;
+    // 旧版不接受 filter 时沿用原参数，attach 仍会先检查类型。
+    await send('Target.setAutoAttach', autoAttach);
+  }
+  // 只补挂快照中遗漏的目标。事件与命令回包无论先后，都走同一个入口。
+  await Promise.all([...targets.values()].filter(t => t.phase === 'discovered').map(async target => {
+    let result;
+    try {
+      result = await send('Target.attachToTarget', { targetId: target.id, flatten: true });
+    } catch (e) {
+      if (target.phase !== 'discovered') return; // 等待期间可能已自动挂载或断开。
+      throw e;
+    }
+    // 已收到挂载事件时以事件为准，避免迟到的回包重新登记已分离的副会话。
+    if (target.phase === 'discovered') attach(target.info, result?.sessionId, false);
+  }));
+  attachmentsComplete = true;
+  checkReady();
 }
 
-main().catch((e) => {
-  log('fatal: ' + e.message);
-  process.exit(1);
-});
+process.on('uncaughtException', stop);
+process.on('unhandledRejection', stop);
+main().catch(stop);

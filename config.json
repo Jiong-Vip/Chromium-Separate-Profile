@@ -13,14 +13,19 @@
     "_comment_cdp":  [
                          "cdp.enabled = true 时，创建分身会启动一个隐藏的 node 进程，",
                          "把 UA / platform / Sec-CH-UA / 时区 / 语言 / 屏幕 / WebGL / CPU / 内存",
-                         "一次性从预设 Profile 下发到浏览器，页面侧检测不到自动化痕迹。",
+                         "从预设 Profile 下发到浏览器，启动器收到 READY 后显示就绪。",
                          "关闭时退化为纯命令行参数（UA 与 language 生效，platform 与 CH 无法改）。"
                      ],
     "cdp":  {
                 "enabled":  true,
                 "nodeExe":  "",
+                "_comment_ports":  "优先尝试 portBase 起的 portSpan 个端口，全部占用时由系统分配。portBase 设 0 可直接用系统分配。",
                 "portBase":  9300,
                 "portSpan":  100,
+                "startupTimeoutMs":  20000,
+                "commandTimeoutMs":  6000,
+                "_comment_reloadRestoredPages":  "仅为旧版 Chromium 兼容而开启。启动时可刷新未暂停且地址未变的 HTTP(S) 恢复页，可能重新提交表单。",
+                "reloadRestoredPages":  false,
                 "_comment_brandName":  [
                                            "Sec-CH-UA 里报的品牌名。ungoogled-chromium 原生报的是 \u0027Chromium\u0027，",
                                            "而 UA 写的是 Chrome/x.y.z，两者不一致会被直接识别。",
@@ -28,6 +33,32 @@
                                        ],
                 "brandName":  "Google Chrome"
             },
+    "monitor":  {
+                    "intervalSeconds":  15
+                },
+    "_comment_resources":  [
+                               "同一 dataRoot 最多同时启动 maxConcurrentStarts 个分身，超出时排队最多 120 秒，按 Esc 取消。已启动的分身不占名额。",
+                               "idleTimeoutMinutes 为连续空闲分钟数，0 关闭。按启动时配置生效，信号不足时跳过并记录原因。",
+                               "idleAction 默认 notify 只记入分身的 memory.jsonl。显式设为 close 时仅对单个已最小化窗口请求正常关闭，不强制退出。",
+                               "autoCloseLauncher 默认 true，启动就绪后自动退出。失败、降级或调试时保留窗口。false 恢复原来的等待方式。"
+                           ],
+    "resources":  {
+                      "maxConcurrentStarts":  2,
+                      "idleTimeoutMinutes":  30,
+                      "idleAction":  "notify",
+                      "autoCloseLauncher":  true
+                  },
+    "_comment_logging":  [
+                             "level 可选 debug、info、warn、error，默认 warn。debug 会保留启动窗口。memory.jsonl 的统计与空闲事件不受级别过滤。",
+                             "每个日志按 UTF-8 字节数轮转，maxFileSizeMB 为单文件上限，maxFiles 含当前文件。两项均须为正数，份数须为整数。",
+                             "redactUrls 默认 true，隐藏整个网址。false 最多显示 HTTP(S) 来源，仍隐藏凭据、路径、查询、片段和定位坐标。"
+                         ],
+    "logging":  {
+                    "level":  "warn",
+                    "maxFileSizeMB":  5,
+                    "maxFiles":  3,
+                    "redactUrls":  true
+                },
     "_comment_defaults":  [
                               "新建分身时各步骤的默认选中项（1 基序号）。",
                               "region / language 留空表示跟随地区联动。"
@@ -40,25 +71,25 @@
                      "maximized":  true
                  },
     "_comment_extensions":  [
-                                "扩展同步。实测结论：只复制 Extensions 目录不够，Chromium 会因校验失败把扩展清空；",
-                                "必须连同 Preferences / Secure Preferences / Local State / *Extension Settings 一起复制。",
-                                "sourceProfile = 要作为模板的浏览器 profile 目录（Default 的上一级，即 User Data）。",
-                                "templateName  = 模板缓存目录名，放在 dataRoot\\_template 下，避免每次新分身都重新拷 400MB。",
-                                "pinnedToToolbar = true 时把所有扩展固定到工具栏（需要 Chromium UI 可用）。",
-                                "refreshTemplate = true 时，每次进主菜单都检查源 profile 的扩展是否有增减，有变化就问是否刷新（默认 false，手动刷新即可）。"
+                                "把可信的解压扩展放入 dataRoot\\_template\\clean\\<templateName>\\unpacked\\<包名>，每个包根目录应有 manifest.json。",
+                                "sourceProfile 留空使用上述路径，也可指向含 unpacked 的专用目录。不读取个人浏览器配置。",
+                                "refreshTemplate 为 true 时，在创建分身前刷新清单。已有分身保留各自的扩展 ID 列表。",
+                                "enabled 默认 false，不加载模板扩展。开启后建议仅允许必需的扩展，减少各分身后台任务和页面内容脚本开销。",
+                                "allowedExtensions 缺省或 [] 时不限制；非空时只加载匹配的扩展 ID 或包目录名。32 位 a-p 的项只匹配实际 ID。",
+                                "disabledExtensions 默认 []，按 ID 或目录名排除，优先于白名单。两项每次启动都检查，不影响手动安装的扩展。",
+                                "pinnedToToolbar 默认 true，只在新建时请求固定允许加载的图标。取消固定不会减少扩展常驻开销。"
                             ],
     "extensions":  {
                        "enabled":  false,
-                       "sourceProfile":  "C:\\Users\\YourName\\AppData\\Local\\Chromium\\User Data",
+                       "sourceProfile":  "",
                        "templateName":  "base",
                        "refreshTemplate":  false,
                        "pinnedToToolbar":  true,
-                       "disabledExtensions":  [
-
-                                              ]
+                       "allowedExtensions":  [],
+                       "disabledExtensions":  []
                    },
     "_comment_flags":  [
-                           "启动时附加的 Chromium 开关。这里是默认值，profile.json 里的 extraFlags 会追加。",
+                           "每项一个开关，分身 extraFlags 覆盖普通同名全局开关。实例参数不可覆盖。",
                            "改完重启浏览器生效。每一项都写了用途和风险。"
                        ],
     "flags":  {
@@ -66,7 +97,6 @@
                                  "--no-first-run",
                                  "--no-default-browser-check",
                                  "--disable-sync",
-                                 "--disable-component-update",
                                  "--disable-background-networking",
                                  "--force-color-profile=srgb",
                                  "--disable-blink-features=AutomationControlled",
@@ -90,7 +120,7 @@
                                                  "--blink-settings=primaryPointerType=4,availablePointerTypes=4"
                                              ],
                                    "devtools_friendly":  [
-                                                             "--auto-open-devtools-for-tabs    // 调试用，正式跑别开"
+                                                             "--auto-open-devtools-for-tabs"
                                                          ],
                                    "_risk_high":  [
                                                       "--disable-3d-apis          // 关闭 WebGL，等于自报低端设备，不建议",
@@ -100,8 +130,9 @@
                                                   ]
                                }
               },
+    "_comment_envBadge":  "默认关闭。仅在 cdp.enabled 和 envBadge.enabled 都为 true 时注入角标，网页可读取角标中的项目名和副标题。",
     "envBadge":  {
-                     "enabled":  true,
+                     "enabled":  false,
                      "position":  "top-left",
                      "opacity":  0.85,
                      "fontSize":  13,

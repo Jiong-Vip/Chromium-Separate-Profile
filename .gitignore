@@ -31,3 +31,7 @@ desktop.ini
 # Node
 node_modules/
 npm-debug.log*
+
+# 实例注册、临时握手文件与本地采样
+_runtime/
+.profile-id

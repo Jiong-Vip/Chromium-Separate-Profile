@@ -19,6 +19,12 @@ presets\
   languages.json        Language menu
 src\
   fingerprint.ps1       Main program (interactive flow + flag assembly)
+  chrome-args.ps1       Flag merging and validation
+  instance.ps1          Directory, lock, port and instance checks
+  extensions.ps1        Clean extension templates
+  monitor.ps1           Shared process tree and memory sampling
+  logging.ps1 / .js     Launcher, monitor and agent log levels, redaction and rotation
+  profile-stats.ps1     Per-run statistics
   cdp-agent.js          Fingerprint alignment agent (DevTools protocol)
 ```
 
@@ -104,13 +110,17 @@ You can also launch directly from the command line:
 launcher.bat --launch "project-name"
 ```
 
+The launcher window closes automatically once a new, saved or shortcut-launched profile reports `READY`. The browser, agent and shared monitor keep running. Failed, degraded and duplicate launches display the reason and wait for a key. Use `-Debug` or set `logging.level` to `"debug"` to keep the window open. `resources.autoCloseLauncher` defaults to `true` even in older configs. Set it to `false` to restore the previous wait after success. Interactive launches wait for Enter and shortcuts wait one second.
+
+Repeated launches report the current state and skip starting another agent. Older profiles receive a `.profile-id` file on first launch. Before copying or moving a profile, close its browser. Verify `name` and `userDataDir` in `profile.json`. The directory must be `<dataRoot>\<name>\profile`, with no junctions or symbolic links. A move keeps the ID. For an independent copy, remove **only the copy's** `.profile-id` to allocate a new one. A copied browser directory may still contain existing logins.
+
 ### 3. Changing configuration
 
 - A single profile: edit `<dataRoot>\<name>\profile.json`
 - Global defaults: edit `config.json`
 - OS / region / language presets: edit `presets\*.json` (takes effect on the next creation)
 
-`extraFlags` in `config.json` lets you append arbitrary Chromium flags per profile.
+Flags are merged in order from the launcher, `config.json` → `flags.common`, then `profile.json` → `extraFlags`. Use one flag per entry. Profile values override ordinary global switches and feature lists are combined. Conflicting values within a layer, opposing switches and conflicting feature settings cause an error. The launcher owns directory, debugging, UA, language and window switches. Review previously inactive global flags on upgrade, especially `--disable-component-update` in old configs.
 
 ---
 
@@ -137,10 +147,9 @@ CH:       Windows        ← self-contradictory
 
 That kind of contradiction is easier to detect than not changing the UA at all. That is why this project defaults to **`cdp.enabled = true`**:
 
-1. The browser is launched with `--remote-debugging-port` (on the page side, `navigator.webdriver === false` — no automation traces)
-2. `cdp-agent.js` connects to that port and delivers a complete fingerprint to **every new page**
-3. Inside the page, `platform` / `CH` / timezone / language / screen / DPR / WebGL / CPU & memory are all set to the preset values
-4. The injected functions' `toString()` is uniformly disguised as `[native code]`, so routine detection cannot tell they were rewritten
+1. Chromium starts on a blank page. The launcher verifies the data directory and listener owner. The agent checks the browser PID over the actual connection.
+2. The launcher waits for `READY` after startup page overrides, script registration and navigation or reload succeed. Verify the final page behavior separately.
+3. Disabled CDP or a missing Node installation produces an explicit `DEGRADED` flags-only launch. Unverified endpoints, agent failures or timeouts stop initialization. Close that browser window before retrying.
 
 ### Tested output (macOS + JP preset, running on a Windows host)
 
@@ -195,98 +204,55 @@ Beyond the custom list there is also "Don't override" (不覆盖), which follows
 
 The timezone is delivered via `Emulation.setTimezoneOverride`, which takes effect at the rendering-engine level; it is not a JS-level disguise.
 
-### 3.2 Extension sync
+### 3.2 Clean extension templates
 
-**Tested conclusions (Chromium 158) — this section matters:**
+Templates are off by default. To use one, set `extensions.enabled` to `true`.
 
-| Attempt | Result |
-|---|---|
-| Copy only `Default\Extensions` | ❌ All extensions disappear |
-| Copy `Extensions` + `Preferences` + `Secure Preferences` | ❌ Only 1 remains |
-| Copy `Local State` + `Default\{Extensions, *Extension Settings, Extension State, Extension Rules, Preferences, Secure Preferences}` | ✅ **All 9 load** |
-| Copy the whole directory | ✅ Works, but 1.5GB |
+1. In Extension Management (扩展管理), open the unpacked directory. Place trusted packages under `<dataRoot>\_template\clean\base\unpacked\<package>\manifest.json`. Avoid commas in paths. `templateName` selects the `base` directory.
+2. Generate or refresh the index in the menu. Set `refreshTemplate: true` to refresh before creating each profile. Leave `sourceProfile` empty for the default path or point it to a dedicated directory containing `unpacked`. Old personal browser paths are ignored. Existing data and old templates remain on disk.
+3. Each new profile saves all package IDs from the index in `profile.json` under `extensionIds`. On every launch, only packages still available and allowed by the filters are passed to `--load-extension`. Changing the lists requires no profile rebuild and adds no new packages to existing profiles.
+4. Profiles share extension code and keep their own state. Updating a package affects all profiles using its ID. Moving a package without a manifest key may change its ID. Check `chrome://extensions` as browser builds or policies may restrict command-line loading.
 
-Why: every extension entry in `Secure Preferences` carries an HMAC, and **the key seed lives in `Local State`**. The two must come from the same session; otherwise the MAC won't match and Chromium silently judges the data "tampered with" and deletes it.
+### 3.3 Extension allowlist and toolbar icons
 
-So this project uses the trimmed approach: **400MB, generate the template once, then each profile copies it in seconds**.
+Extension background tasks and content scripts can run in each profile. To reduce memory use, leave `extensions.enabled` set to `false` or allow only the packages you need. Hiding an icon leaves the extension running.
 
-Configuration:
+| Field under `extensions` | Default | Effect |
+|---|---|---|
+| `allowedExtensions` | `[]` | An omitted or empty list preserves the previous behavior. A nonempty list allows only matching template packages. |
+| `disabledExtensions` | `[]` | Excludes packages by ID or folder name. Takes precedence over the allowlist. |
+| `pinnedToToolbar` | `true` | Requests initial pins for eligible extensions when creating a profile. Loading and existing preferences are unaffected. |
 
-```json
-"extensions": {
-  "enabled": true,
-  "sourceProfile": "C:\\Users\\YourName\\AppData\\Local\\Chromium\\User Data",
-  "templateName": "base",
-  "refreshTemplate": false,
-  "pinnedToToolbar": true,
-  "disabledExtensions": []
-}
-```
+Extension Management shows IDs and folder names in brackets. Both lists take arrays of strings and match whole values without wildcards. An allowlist entry of 32 letters in the range `a`–`p` matches only an actual ID to avoid selecting a different package with that folder name. The lists apply only to template packages. Manage manually installed extensions in the browser.
 
-- The template lives at `<dataRoot>\_template\base\` and is **generated only once**
-- Main menu → "Extension Management" (扩展管理) → view / regenerate
-- When generating the template, the source browser **must be fully exited**
-- Each new profile copies it automatically at creation time, then evolves independently (extensions installed in one profile don't affect the others)
-
-#### ⚠ After installing a new extension in your everyday browser
-
-**The template is a static snapshot; it does not follow along automatically.** A newly installed extension in the source browser must first be refreshed into the template before newly created profiles will include it:
-
-```
-1. Fully close all Chromium windows (including background processes)
-2. Double-click launcher.bat → 3) Extension Management → 1) Generate / refresh template from source profile
-3. Create a new profile after that, and the new extension will be there
-```
-
-If you don't refresh, new profiles still get the old extension set — this step doesn't error; the new extension is simply, quietly absent, which is easy to mistake for a sync failure.
-
-**Optional: enable change reminders**
-
-Set `refreshTemplate` to `true` in `config.json`, and every time you enter the main menu it compares the extension ID lists of the source profile and the template, prompting when something was added or removed:
-
-```
-[!] Detected extension changes in the source browser (3 added)
-Refresh the template now? (All Chromium windows must be closed first) [Y/n]
-```
-
-Default is `false` — no interruptions.
-
-**Existing profiles are not updated automatically.** When `Install-ExtensionsToProfile` detects that a profile already has `Default\Extensions`, it skips it outright, to avoid overwriting that profile's own extension data. To get new extensions into an old profile, either install them manually inside it, or delete the profile and recreate it.
-
-**Extension IDs don't change**: an extension ID is determined by the hash of its public key, so after a template refresh, old and new extensions coexist; re-copying doesn't change IDs.
-
-### 3.3 Extension toolbar icons
-
-`pinnedToToolbar: true` writes all extensions into `pinned_extensions` in `Secure Preferences`, so **their icons show directly on the toolbar** — no need to click the puzzle-piece menu.
-
-Internal components (PDF viewer, glic, etc.) are excluded.
+For example, set `allowedExtensions` to `["reader", "translate"]` and `disabledExtensions` to `["translate"]`. After restarting the launcher and profile, only `reader` will be requested if already present. Setting `pinnedToToolbar` to `false` gives the same selection.
 
 ### 3.4 Environment badge
 
-A translucent label is shown in the top-left corner of every page in a profile:
+**Off by default.** When `envBadge.enabled` is false or omitted, pages and iframes receive no badge script. The badge adds no DOM access, event listeners or timers. Other CDP features keep working.
 
-```
+To display the badge, enable CDP and set `envBadge.enabled` to the boolean `true`. Existing configurations that explicitly enable it still work. Websites can read the project name from the badge and, when `showSystem` is enabled, the OS, region and language.
+
+```text
 ┌──────────────────────────────┐
 │ fp_tz  windows / JP / ja-JP  │
 └──────────────────────────────┘
 ```
 
-Configuration:
+The following settings are the defaults. The four positions are `top-left`, `top-right`, `bottom-left` and `bottom-right`.
 
 ```json
-"envBadge": {
-  "enabled": true,
-  "position": "top-left",     // top-left / top-right / bottom-left / bottom-right
-  "opacity": 0.85,
-  "fontSize": 13,
-  "showSystem": true,          // subtitle shows OS/region/language
-  "useExtension": false
+{
+  "envBadge": {
+    "enabled": false,
+    "position": "top-left",
+    "opacity": 0.85,
+    "fontSize": 13,
+    "showSystem": true,
+    "useExtension": false
+  }
 }
 ```
-
-**Why CDP injection instead of an extension**: an extension adds a detectable ID (sites can use `fetch('chrome-extension://<id>/...')` to probe which extensions are installed), whereas injected DOM leaves no extension traces. The cost is that it does exist in the DOM; if that bothers you, set `enabled` to `false`.
-
-The badge only takes effect when CDP is enabled.
 
 ### 3.4.1 Geolocation
 
@@ -341,11 +307,21 @@ Verified working:
 | A profile + your everyday browser | ✅ No interference |
 | Visiting the same site at the same time | ✅ Separate sessions each |
 
-How it works: instances with different `--user-data-dir` values are fully independent browser process groups; Chromium's `SingletonLock` only prevents **the same directory** from being opened twice.
+Ports are reserved dynamically within `portBase` and `portSpan`, falling back to an OS-assigned port when full. Set `portBase` to `0` for OS allocation only. A listener PID mismatch or unverified endpoint stops initialization.
 
-Resource usage: each profile uses roughly 300–600MB of memory (depending on tab count), and 9 resident extensions add a bit more. For 5 or more profiles, 32GB of RAM is recommended.
+One monitor per data root samples every 15 seconds by default (`monitor.intervalSeconds`). Run this PowerShell command in the repository root to view per-run statistics. Omit `-Name` for all profiles.
 
-Debug ports are assigned by hashing the project name (9300–9399); only duplicate-named profiles would collide — and duplicate names are rejected anyway.
+```powershell
+.\src\profile-stats.ps1 -Name "project-name" | Format-Table Profile, State, Samples, Missing, LastMiB, AvgMiB, PeakMiB, Seconds
+```
+
+`<dataRoot>\_runtime\<profile-id>\memory.jsonl` records lifecycle events and process trees. Working Set – Private totals include the browser tree and dedicated agent. The shared monitor is listed separately. Samples with missing counters have a null total and count toward `Missing`. Brief peaks between samples may be missed.
+
+In `config.json`, `logging` controls each profile's `agent.log` and `memory.jsonl` as well as `_runtime\monitor.log`. Profile settings apply at launch. The shared log uses the settings in effect when the monitor starts.
+
+- `level` accepts `debug`, `info`, `warn` and `error`. Only diagnostics at or above this threshold are written. With the default `warn`, a normal launch may produce no `agent.log`. Sampling, lifecycle and idle events are independent of this filter.
+- `maxFileSizeMB` defaults to `5` per file, measured in UTF-8 bytes at 1,048,576 bytes per MB. `maxFiles` defaults to `3` per log, including the current file and archives `.1` and `.2`, newest first. Set it to `1` to keep only the current file. Oversized entries or writes blocked by a lock may be skipped. Statistics combine retained files and cover only the remaining samples after rotation.
+- `redactUrls` defaults to `true` and hides URLs. Setting it to `false` allows only the scheme, host and port for HTTP(S) URLs. Error messages always mask geolocation coordinates. Existing logs are left unchanged.
 
 ---
 
@@ -367,7 +343,7 @@ function (locales, options = {}) { Object.assign(options, { timeZone: Date.prefs
 
 Source that isn't `[native code]` like this can be spotted at a glance by any site doing basic detection.
 
-**Conclusion: this extension's disguise quality is worse than doing nothing.** It has been added to `disabledExtensions`, and every profile disables it automatically at creation time.
+**Conclusion: this extension's disguise quality is worse than doing nothing.** Add the corresponding template ID to `disabledExtensions`. Disable manually installed copies in the browser.
 
 If you need "match the timezone to the IP automatically", the right way is to let CDP handle the timezone and configure `timezone` in `presets\regions.json` to match your actual node region.
 
@@ -417,8 +393,10 @@ To escape this limit entirely, set `screen` in `presets\*.json` to common values
   "cdp": {
     "enabled": true,          // turning it off degrades to flags-only (platform/CH/timezone/screen all stop working)
     "nodeExe": "",            // empty = find node on PATH
-    "portBase": 9300,         // debug-port base; assigned by hashing the project name to avoid collisions
+    "portBase": 9300,         // preferred port range start, 0 for OS allocation
     "portSpan": 100,
+    "startupTimeoutMs": 20000,
+    "commandTimeoutMs": 6000,
     "brandName": "Google Chrome"
   },
 
@@ -437,14 +415,13 @@ To escape this limit entirely, set `screen` in `presets\*.json` to common values
 }
 ```
 
-### What's currently in flags.common (all safe)
+### Default flags.common switches
 
 | Flag | Purpose |
 |---|---|
 | `--no-first-run` | Skips the first-run wizard |
 | `--no-default-browser-check` | Doesn't prompt to set as default browser |
 | `--disable-sync` | Doesn't sync your real account |
-| `--disable-component-update` | No background component updates |
 | `--disable-background-networking` | Reduces background probing requests |
 | `--force-color-profile=srgb` | `color-gamut` answers sRGB, close to an ordinary Windows machine |
 | `--disable-blink-features=AutomationControlled` | Ensures `navigator.webdriver === false` |
@@ -490,11 +467,8 @@ These are things it **honestly cannot do** — don't treat the project as a silv
 
 **Fingerprint doesn't change after launching a profile**
 
-1. Check `<dataRoot>\<name>\profile\_cdp_payload.json.log`
-   - No such file → the agent didn't start; check whether Node.js is installed (`node -v`)
-   - Contains `fatal:` → read the specific error
-   - Contains `autoAttach armed` but no `customize` → the port didn't connect; check whether the port is occupied
-2. Confirm `cdp.enabled` is `true` in `config.json`
+1. Check `cdp.enabled`, the launcher status and built-in `WebSocket` support in Node.js (22 or later recommended).
+2. Check `<dataRoot>\_runtime\<profile-id>\agent.log` and the active `instance.json`. To see every handshake phase, set `logging.level` to `"info"` and relaunch the profile. Before `CONNECTED`, check browser startup, listener ownership and Node. At `INITIALIZING`, check page and command errors. The default startup timeout is 20 seconds and each command defaults to 6 seconds.
 
 **Error "Project already exists" (项目已存在)**
 Duplicate names are rejected by design. Use a different name, or manually delete the `<dataRoot>\<name>` directory first.

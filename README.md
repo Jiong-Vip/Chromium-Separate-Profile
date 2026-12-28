@@ -19,7 +19,13 @@ presets\
   languages.json        语言菜单
 src\
   fingerprint.ps1       主程序（交互流程 + 参数组装）
+  chrome-args.ps1       启动参数合并与校验
+  instance.ps1          目录、运行锁、端口和实例记录
+  extensions.ps1        干净扩展模板
   cdp-agent.js          指纹对齐代理（DevTools 协议）
+  monitor.ps1           共享进程树和内存采样
+  logging.ps1 / .js     启动器、监控器和代理的日志分级、脱敏与轮转
+  profile-stats.ps1     查看分身统计
 ```
 
 ---
@@ -103,13 +109,17 @@ src\
 launcher.bat --launch "项目名"
 ```
 
+新建、菜单启动和快捷方式启动均在本次启动收到 `READY` 后自动退出启动窗口。浏览器、代理和共享监控继续运行。失败、降级、重复请求或调试时会显示原因并等待按键。可用 `-Debug` 或 `logging.level` 设为 `"debug"` 保留窗口。`resources.autoCloseLauncher` 缺省为 `true`。设为 `false` 后，新建和菜单启动成功时等待回车，快捷方式成功时停留 1 秒。
+
+同一分身正在启动或运行时，重复请求会提示当前状态，不会新开代理。旧分身首次启动会在项目目录生成 `.profile-id`。复制或迁移后，请先关闭原实例，核对 `profile.json` 的 `name` 和 `userDataDir`，后者必须对应 `<dataRoot>\<名称>\profile`，不支持目录联接或符号链接。迁移保留 ID，独立副本仅移除**副本**的 `.profile-id` 以分配新 ID。复制浏览器数据仍会带上原有登录态。
+
 ### 3. 改配置
 
 - 单个分身：编辑 `<dataRoot>\<名称>\profile.json`
 - 全部默认：编辑 `config.json`
 - 系统 / 地区 / 语言预设：编辑 `presets\*.json`（改完下次创建生效）
 
-`config.json` 里的 `extraFlags` 支持按分身追加任意 Chromium 开关。
+启动参数依次来自实例、`config.json` 的 `flags.common` 和 `profile.json` 的 `extraFlags`。每项一个开关，普通同名项由分身覆盖全局。功能列表合并去重，同一层的不同值、相反开关和同一功能的启用/禁用冲突会报错。目录、调试端点、UA、语言和窗口参数由启动器管理。升级时请检查以前未生效的 `common`，特别是旧配置里的 `--disable-component-update`。
 
 ---
 
@@ -136,10 +146,9 @@ CH:       Windows        ← 自相矛盾
 
 这种矛盾比不改 UA 更容易被识别。因此本项目默认 **`cdp.enabled = true`**：
 
-1. 浏览器以 `--remote-debugging-port` 启动（页面侧 `navigator.webdriver === false`，无自动化痕迹）
-2. `cdp-agent.js` 连上这个端口，对**每个新页面**下发完整的一份指纹
-3. 页面里的 `platform` / `CH` / 时区 / 语言 / screen / DPR / WebGL / CPU 内存 全部被改为预设值
-4. 注入的函数 `toString()` 统一伪装成 `[native code]`，常规检测查不出被改写
+1. 浏览器从空白页启动，启动器核对用户目录与本机监听进程，代理再核对浏览器 PID。
+2. 代理连接后进入初始化，等待启动页覆盖命令、脚本注册及导航或刷新成功，启动器收到 `READY` 才显示就绪。这只确认初始化命令成功，页面的最终表现仍需实测。
+3. 关闭 CDP 或找不到 Node 时明确显示 `DEGRADED`，只用命令行参数。端点归属不明、代理失败或超时会停止初始化，请关闭该窗口后重试。
 
 ### 实测输出（macOS + JP 预设，在本机 Windows 上运行）
 
@@ -194,98 +203,55 @@ ungoogled-chromium 原生的 `Sec-CH-UA` 品牌是 `Chromium`，而 UA 字符串
 
 时区通过 `Emulation.setTimezoneOverride` 下发，渲染引擎层面生效，不是 JS 伪装。
 
-### 3.2 扩展同步
+### 3.2 干净扩展模板
 
-**实测结论（Chromium 158）——这一节很重要：**
+默认关闭。将 `extensions.enabled` 设为 `true` 后，按以下方式准备模板。
 
-| 尝试 | 结果 |
-|---|---|
-| 只复制 `Default\Extensions` | ❌ 扩展全部消失 |
-| 复制 `Extensions` + `Preferences` + `Secure Preferences` | ❌ 只剩 1 个 |
-| 复制 `Local State` + `Default\{Extensions, *Extension Settings, Extension State, Extension Rules, Preferences, Secure Preferences}` | ✅ **9 个全部加载** |
-| 整目录复制 | ✅ 可以，但 1.5GB |
+1. 在「扩展管理 → 打开解压扩展目录」放入可信的扩展包，每个包应有 `<dataRoot>\_template\clean\base\unpacked\<包名>\manifest.json`。路径不能含逗号。`templateName` 控制 `base` 这一层。
+2. 在「扩展管理」生成或刷新清单。设 `refreshTemplate: true` 可在每次创建分身前刷新。`sourceProfile` 留空使用上述路径，也可指向含 `unpacked` 的专用目录。旧个人浏览器路径会被忽略。旧模板和已有分身数据不会自动清除。
+3. 新分身把创建时的完整清单 ID 存入 `profile.json` 的 `extensionIds`。每次启动只将其中仍可用且通过筛选的包交给 `--load-extension`。改名单无需重建分身，也不会给旧分身追加新包。
+4. 各分身共享扩展代码，单独保存状态。更新同一 ID 的代码会影响所有使用它的分身，没有 `key` 的包移动后 ID 可能变化。浏览器版本或策略可能限制命令行加载，请在 `chrome://extensions` 核对。
 
-原因：`Secure Preferences` 里每个扩展条目带 HMAC 校验，**密钥种子在 `Local State`**。两者必须来自同一次会话，否则 MAC 对不上，Chromium 静默判为「被篡改」并删除。
+### 3.3 扩展白名单与工具栏图标
 
-所以本项目用的精简方案：**400MB，一次生成模板，之后每个分身秒级复制**。
+每个分身都可能运行扩展的后台任务和页面内容脚本。为减少常驻开销，建议保持 `extensions.enabled` 为 `false`，需要扩展时只允许必需的包。隐藏图标不会停止扩展运行。
 
-配置：
+| `extensions` 下的字段 | 默认值 | 作用 |
+|---|---|---|
+| `allowedExtensions` | `[]` | 省略或留空时沿用旧行为，不额外限制。非空时只加载命中的模板包。 |
+| `disabledExtensions` | `[]` | 按扩展 ID 或包目录名排除，优先于白名单。 |
+| `pinnedToToolbar` | `true` | 仅在新建分身时请求固定通过筛选的图标，不影响加载，也不覆盖已有偏好。 |
 
-```json
-"extensions": {
-  "enabled": true,
-  "sourceProfile": "C:\\Users\\YourName\\AppData\\Local\\Chromium\\User Data",
-  "templateName": "base",
-  "refreshTemplate": false,
-  "pinnedToToolbar": true,
-  "disabledExtensions": []
-}
-```
+在「扩展管理」查看 ID 和方括号里的包目录名。两份名单都用字符串数组，按完整值匹配，不支持通配符。白名单中由 32 个 `a` 到 `p` 的字母组成的值只匹配实际 ID，防止误选同名目录。名单只管模板包，手动安装的扩展请在浏览器里管理。
 
-- 模板存在 `<dataRoot>\_template\base\`，**只生成一次**
-- 主菜单 → `扩展管理` → 可查看 / 重新生成
-- 生成模板时源浏览器**必须完全退出**
-- 每个新分身创建时自动复制，之后独立演进（在某个分身里装的扩展不影响别人）
-
-#### ⚠ 给日常浏览器装了新扩展后
-
-**模板是静态快照，不会自动跟随。** 在源浏览器里新装的扩展，必须先刷新模板，新建的分身才会带上：
-
-```
-1. 完全关闭所有 Chromium 窗口（含后台进程）
-2. 双击 launcher.bat → 3) 扩展管理 → 1) 从源 profile 生成 / 刷新模板
-3. 之后再新建分身，就能看到新扩展
-```
-
-若不刷新，新建的分身仍是旧扩展集合 —— 这一步不会报错，只是悄悄没有新扩展，容易误以为同步失败。
-
-**可选：开启变化提醒**
-
-`config.json` 里把 `refreshTemplate` 设为 `true` 后，每次进入主菜单都会比对源 profile 与模板的扩展 ID 列表，有增减时提示：
-
-```
-[!] 检测到源浏览器的扩展有变化（新增 3 个）
-现在刷新模板吗？（需先关闭所有 Chromium 窗口）[Y/n]
-```
-
-默认 `false`，不打扰。
-
-**已有分身不会自动更新。** `Install-ExtensionsToProfile` 检测到分身里已有 `Default\Extensions` 时会直接跳过，避免覆盖该分身自己的扩展数据。要让老分身也拿到新扩展，只能进去手动装，或删除该分身重建。
-
-**扩展 ID 不变**：扩展 ID 由公钥哈希决定，刷新模板后新旧扩展可共存，不会因为重新复制而换 ID。
-
-### 3.3 扩展图标入口
-
-`pinnedToToolbar: true` 会把所有扩展写进 `Secure Preferences` 的 `pinned_extensions`，**工具栏直接显示图标**，不用点拼图。
-
-已排除内部组件（PDF 查看器、glic 等）。
+例如，把 `allowedExtensions` 设为 `["reader", "translate"]`，把 `disabledExtensions` 设为 `["translate"]`，重启启动器和分身后只会请求加载已有的 `reader` 包。即使 `pinnedToToolbar` 为 `false`，筛选结果也相同。
 
 ### 3.4 环境标记角标
 
-每个分身的页面左上角显示一个半透明标签：
+**默认关闭**。关闭或省略 `envBadge.enabled` 时，页面和 iframe 都不注册角标脚本，不会为角标访问 DOM、添加监听器或启动定时器。其他 CDP 功能照常工作。
 
-```
+要显示角标，请在开启 CDP 的情况下将 `envBadge.enabled` 设为布尔值 `true`。旧配置中显式开启的设置继续生效。网页可以读取角标中的项目名，`showSystem` 开启时还可读取系统、地区和语言。
+
+```text
 ┌──────────────────────────────┐
 │ fp_tz  windows / JP / ja-JP  │
 └──────────────────────────────┘
 ```
 
-配置：
+默认配置如下。`position` 可选 `top-left`、`top-right`、`bottom-left` 或 `bottom-right`。
 
 ```json
-"envBadge": {
-  "enabled": true,
-  "position": "top-left",     // top-left / top-right / bottom-left / bottom-right
-  "opacity": 0.85,
-  "fontSize": 13,
-  "showSystem": true,          // 副标题显示 系统/地区/语言
-  "useExtension": false
+{
+  "envBadge": {
+    "enabled": false,
+    "position": "top-left",
+    "opacity": 0.85,
+    "fontSize": 13,
+    "showSystem": true,
+    "useExtension": false
+  }
 }
 ```
-
-**为什么用 CDP 注入而不是扩展**：扩展会多一个可探测的 ID（站点可用 `fetch('chrome-extension://<id>/...')` 判断装了哪些扩展），而注入 DOM 没有扩展痕迹。代价是它确实存在于 DOM 中，介意的话把 `enabled` 改 `false`。
-
-角标只在 CDP 开启时生效。
 
 ### 3.4.1 位置定位
 
@@ -340,11 +306,21 @@ navigator.geolocation.getCurrentPosition = function getCurrentPosition(success) 
 | 分身 + 日常使用的正常浏览器 | ✅ 互不影响 |
 | 同时访问同一个网站 | ✅ 各自独立会话 |
 
-原理：`--user-data-dir` 不同的实例是完全独立的浏览器进程组，Chromium 的 `SingletonLock` 只防止**同一个目录**被双开。
+调试端口优先在 `portBase` 和 `portSpan` 指定的范围内动态预留，耗尽后由系统分配。将 `portBase` 设为 `0` 可直接使用系统分配。若监听 PID 不符或端点校验失败，启动器拒绝挂接。
 
-资源占用：每个分身约 300–600MB 内存（取决于标签数），9 个扩展常驻会再多一些。开 5 个以上建议 32GB 内存。
+每个数据根目录共用一个监控进程。默认每 15 秒采样，可设置 `monitor.intervalSeconds`。在仓库根目录运行以下 PowerShell 命令查看分身每次运行的采样数、平均值和峰值，去掉 `-Name` 可查看全部。
 
-调试端口按项目名哈希分配（9300–9399），重名分身才会冲突 —— 而重名本来就被拒绝了。
+```powershell
+.\src\profile-stats.ps1 -Name "项目名" | Format-Table Profile, State, Samples, Missing, LastMiB, AvgMiB, PeakMiB, Seconds
+```
+
+`<dataRoot>\_runtime\<分身ID>\memory.jsonl` 记录生命周期、进程树和私有驻留内存（Working Set – Private）。合计包含浏览器树和该分身的代理，共享监控器单独记录。缺计数器的样本总量留空，计入 `Missing`。短于采样间隔的峰值可能未捕获。
+
+`config.json` 中的 `logging` 控制分身目录内的 `agent.log`、`memory.jsonl` 和 `_runtime\monitor.log`。分身使用本次启动时的配置，共享日志使用监控器启动时的配置。
+
+- `level` 可选 `debug`、`info`、`warn`、`error`，仅写入所选级别及更严重的诊断。默认 `warn`，正常启动可能没有 `agent.log`。采样、生命周期和空闲事件始终保留，不按级别过滤。
+- `maxFileSizeMB` 默认 `5`，每份按 UTF-8 字节数计，1 MB 按 1,048,576 字节计算。`maxFiles` 默认 `3`，每种日志保留当前文件和 `.1`、`.2` 两份归档，`.1` 最新。设为 `1` 时只留当前文件。单条超过上限或文件被占用时可能跳过该条。统计脚本合并现存归档，早期样本轮出后，汇总仅覆盖保留时段。
+- `redactUrls` 默认 `true`，隐藏网址。设为 `false` 最多保留 HTTP(S) 协议、主机和端口。错误信息中的定位坐标始终隐藏。既有日志不会被回写脱敏。
 
 ---
 
@@ -366,7 +342,7 @@ function (locales, options = {}) { Object.assign(options, { timeZone: Date.prefs
 
 这种非 `[native code]` 的源码，任何做基础检测的站点都能一眼看穿。
 
-**结论：这个扩展的伪装质量比不做还差。** 已把它加入 `disabledExtensions`，每个分身在创建时自动禁用。
+**结论：这个扩展的伪装质量比不做还差。** 建议把模板中对应的 ID 加入 `disabledExtensions`。已有手动安装的扩展请在浏览器里禁用。
 
 如果需要「按 IP 自动匹配时区」的能力，正确做法是让 CDP 承担时区，把 `presets\regions.json` 里的 `timezone` 按实际节点地区配置即可。
 
@@ -417,8 +393,10 @@ function (locales, options = {}) { Object.assign(options, { timeZone: Date.prefs
   "cdp": {
     "enabled": true,          // 关掉就退化为纯命令行（platform/CH/时区/屏幕全部失效）
     "nodeExe": "",            // 留空 = 从 PATH 找 node
-    "portBase": 9300,         // 调试端口起始值，按项目名哈希分配，避免多开冲突
+    "portBase": 9300,         // 首选调试端口范围起点，0 为系统分配
     "portSpan": 100,
+    "startupTimeoutMs": 20000,
+    "commandTimeoutMs": 6000,
     "brandName": "Google Chrome"
   },
 
@@ -437,14 +415,13 @@ function (locales, options = {}) { Object.assign(options, { timeZone: Date.prefs
 }
 ```
 
-### flags.common 里现在是这几项（都安全）
+### flags.common 默认开关
 
 | 开关 | 作用 |
 |---|---|
 | `--no-first-run` | 跳过首次运行向导 |
 | `--no-default-browser-check` | 不提示设为默认浏览器 |
 | `--disable-sync` | 不同步真实账号 |
-| `--disable-component-update` | 不后台更新组件 |
 | `--disable-background-networking` | 减少后台探测请求 |
 | `--force-color-profile=srgb` | `color-gamut` 回答 sRGB，贴近普通 Windows 机 |
 | `--disable-blink-features=AutomationControlled` | 确保 `navigator.webdriver === false` |
@@ -490,11 +467,8 @@ function (locales, options = {}) { Object.assign(options, { timeZone: Date.prefs
 
 **分身启动后指纹没变**
 
-1. 看 `<dataRoot>\<名称>\profile\_cdp_payload.json.log`
-   - 没有这个文件 → agent 没启动，检查是否装了 Node.js（`node -v`）
-   - 有 `fatal:` → 看具体报错
-   - 有 `autoAttach armed` 但没有 `customize` → 端口没连上，检查端口是否被占用
-2. 确认 `config.json` 里 `cdp.enabled` 是 `true`
+1. 确认 `cdp.enabled` 开启且 Node.js 提供内置 `WebSocket`（建议 Node.js 22 或更高）。查看启动器显示的状态与错误。
+2. 查看 `<dataRoot>\_runtime\<分身ID>\agent.log` 和运行期间的 `instance.json`。需要完整握手阶段时，将 `logging.level` 设为 `"info"` 后重新启动分身。若未进入 `CONNECTED`，检查浏览器启动、端口归属与 Node 环境。若停在 `INITIALIZING`，检查启动页和命令错误。握手默认总超时 20 秒，单个命令默认 6 秒。
 
 **报错「项目已存在」**
 按设计拒绝重名。换个名字，或先手动删除 `<dataRoot>\<名称>` 目录。

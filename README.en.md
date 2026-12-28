@@ -4,6 +4,8 @@
 
 A multi-environment fingerprint-isolation launcher based on [ungoogled-chromium](https://github.com/ungoogled-software/ungoogled-chromium-windows). Interactive creation, isolated caches, and fingerprints genuinely aligned via CDP.
 
+**Current version v2.3.0** (2026-12-28): a resource-optimization and isolation-hardening round on top of v2.1 — global launch flags actually applied, instance registry and run locks, dynamic debug ports with ownership checks, CDP agent READY handshake, per-profile memory monitoring, clean extension templates; CDP init dedupe, no unconditional page reload, on-demand subscriptions, unified state cleanup, batch-start throttling, idle notification, extension allowlist, environment badge off by default, launcher auto-exit, and log levels/rotation/redaction. See [CHANGELOG.md](CHANGELOG.md).
+
 > **Compliance statement**: This project is intended for personal privacy protection, multi-account environment isolation, and compatibility testing (for example, simulating different operating system / region / language environments on a single machine to verify how a page behaves). It only launches the browser locally and sets the browser's own parameters; it does not collect or upload any data, and it does not attack or interfere with any third-party service. When using it, please comply with the laws and regulations of your region, as well as the terms of service of the websites / services you visit. Any consequences arising from the use of this project are borne solely by the user; the author accepts no responsibility. This project is not affiliated with Google or the Chromium project.
 
 ```
@@ -26,6 +28,13 @@ src\
   logging.ps1 / .js     Launcher, monitor and agent log levels, redaction and rotation
   profile-stats.ps1     Per-run statistics
   cdp-agent.js          Fingerprint alignment agent (DevTools protocol)
+tests\
+  cdp-agent.test.js     CDP agent mock regression tests (node --test)
+  cdp-lifecycle.test.js Lifecycle and state-cleanup tests
+  logging.test.js       Log rotation and redaction tests
+  mock-browser.cjs      Mock browser endpoint
+  p0-windows.ps1        Windows no-browser regression script
+  p1-resources-windows.ps1 Resource throttling and idle-policy regression script
 ```
 
 ---
@@ -292,7 +301,7 @@ On launch you first enter the main menu:
 
 | Option | What it does |
 |---|---|
-| New Profile (新建分身) | Enters the 7-step interactive flow |
+| New Profile (新建分身) | Enters the 9-step interactive flow |
 | Launch Existing Profile (启动已有分身) | Lists all profiles; pick one to launch |
 | Extension Management (扩展管理) | View / generate / refresh the extension template |
 | Open Data Directory (打开数据目录) | Opens it in Explorer |
@@ -306,6 +315,8 @@ Verified working:
 | 2 profiles running | ✅ Independent windows, independent cookies |
 | A profile + your everyday browser | ✅ No interference |
 | Visiting the same site at the same time | ✅ Separate sessions each |
+
+Batch launches are throttled: at most `resources.maxConcurrentStarts` profiles (default 2) initialize at once under the same `dataRoot`; extra launches queue (up to 120 seconds, Esc cancels), and already-running profiles don't consume slots. Idle management notifies by default: after `resources.idleTimeoutMinutes` minutes idle (default 30, 0 disables), one `IDLE_NOTIFY` is recorded in `memory.jsonl` and **the browser is never closed automatically**. Only with `resources.idleAction` explicitly set to `"close"` does it request one graceful close of a single minimized main window, never a force-quit. Detection is deliberately conservative and skips with a recorded reason when signals are insufficient.
 
 Ports are reserved dynamically within `portBase` and `portSpan`, falling back to an OS-assigned port when full. Set `portBase` to `0` for OS allocation only. A listener PID mismatch or unverified endpoint stops initialization.
 
@@ -397,8 +408,34 @@ To escape this limit entirely, set `screen` in `presets\*.json` to common values
     "portSpan": 100,
     "startupTimeoutMs": 20000,
     "commandTimeoutMs": 6000,
+    "reloadRestoredPages": false,  // legacy Chromium compat; restored pages are not reloaded by default
     "brandName": "Google Chrome"
   },
+
+  "monitor": { "intervalSeconds": 15 },   // shared monitor sampling interval (seconds)
+
+  "resources": {
+    "maxConcurrentStarts": 2,     // batch-start concurrency limit; extras queue
+    "idleTimeoutMinutes": 30,     // idle notification threshold (minutes), 0 disables
+    "idleAction": "notify",       // notify only; close must be opted into
+    "autoCloseLauncher": true     // launcher window exits once READY
+  },
+
+  "logging": {
+    "level": "warn",              // debug / info / warn / error
+    "maxFileSizeMB": 5,           // per-file cap with rotation
+    "maxFiles": 3,                // 3 files total including current
+    "redactUrls": true            // hide URLs and coordinates in logs
+  },
+
+  "extensions": {
+    "enabled": false,             // clean extension template, off by default
+    "allowedExtensions": [],      // allowlist; non-empty loads only matches
+    "disabledExtensions": [],     // denylist, wins over the allowlist
+    "pinnedToToolbar": true       // request pinning only at creation time
+  },
+
+  "envBadge": { "enabled": false },  // environment badge off by default
 
   "defaults": {               // default choice at each step
     "system": "Windows",
@@ -459,7 +496,8 @@ These are things it **honestly cannot do** — don't treat the project as a silv
 5. **`navigator.userAgentData` on newer versions may require HTTPS to return high-entropy values**; verified working locally.
 6. **The CDP port listens in plaintext locally** — other processes on the same machine can connect to it. Fine for single-user use; be careful on a machine shared by multiple users.
 7. **A timezone override is not the same as "really being in Tokyo"** — what sites actually judge is whether "timezone ↔ IP location" is consistent. The egress IP is determined by your soft router / proxy node, so make sure each profile's node matches its selected region.
-8. **Geolocation is a JS-level disguise** — it doesn't change the `navigator.permissions` state or the browser's underlying geolocation implementation. Sites doing deep prototype validation can see through it; geolocation carries low weight for the intended use, so this precision is enough.
+8. **Each profile is a full Chromium process group plus a Node agent** — the isolation price of independent user data directories; memory grows roughly linearly with profile count. Measure per-profile private working set with the monitor and `profile-stats.ps1` (section 3.6) before deciding how many to run at once; start throttling and idle notification shave peaks and reclaim idle instances but cannot remove the per-instance base cost.
+9. **Geolocation is a JS-level disguise** — it doesn't change the `navigator.permissions` state or the browser's underlying geolocation implementation. Sites doing deep prototype validation can see through it; geolocation carries low weight for the intended use, so this precision is enough.
 
 ---
 
@@ -479,6 +517,15 @@ Install Node.js, or write its absolute path into `cdp.nodeExe` in `config.json`.
 **Garbled Chinese text**
 `src\fingerprint.ps1` must be kept as UTF-8 **with BOM**. In VS Code, choose "UTF-8 with BOM" when saving. `launcher.bat` is ASCII-only — don't add Chinese to it.
 
+**Launch queues and waits**
+Simultaneously initializing profiles have hit `resources.maxConcurrentStarts` (default 2). It continues automatically once earlier profiles are READY; Esc cancels this launch. Raising the limit raises the batch-start memory peak.
+
+**No agent.log to be found**
+`logging.level` defaults to `warn`, so a normal launch writes no diagnostics. Set it to `"info"` or `"debug"` and relaunch the profile when troubleshooting.
+
+**Idle notification / profile asked to close**
+The default `idleAction` is `notify`: it only records `IDLE_NOTIFY` in `memory.jsonl` and never closes the browser. If a profile was asked to close, `"close"` was set explicitly in config; switch back to `notify` or set `idleTimeoutMinutes` to 0.
+
 **Restoring pure command-line mode**
 `"cdp": { "enabled": false }`. UA and language still take effect, but platform / CH / timezone / screen revert to real values — for a profile whose OS is set to macOS, this immediately creates contradictions, so it's only recommended when the OS is set to Windows.
 
@@ -490,4 +537,6 @@ Install Node.js, or write its absolute path into `cdp.nodeExe` in `config.json`.
 - **Timezone on by default**: the original requirements said "leave it for now", but since we're already going through CDP, timezone is zero-cost — and when region, language, and UA disagree, timezone is the last line of supporting evidence. To turn it off, empty the `timezone` field for the corresponding region in `presets\regions.json`.
 - **Reject duplicates instead of overwriting**: avoids accidentally deleting an existing profile's login state.
 - **A separate `.lnk` per profile**: satisfies "double-click to launch"; `WindowStyle = 7` keeps the black console window from flashing.
+- **No `--single-process` / `--no-sandbox` memory tricks**: the first breaks multi-process fault isolation, the second weakens browser security. Resource work happens through throttling, idle reclamation and CDP slimming, not by moving the security boundary.
+- **Idle means notify-only and the badge is off by default**: auto-closing a browser can lose unsaved data, and the badge exposes the profile name to web pages; both now require explicit opt-in.
 - **Maximized rather than fullscreen**: maximized is closer to everyday use and doesn't hide the address bar, which would cause abnormal behavior.

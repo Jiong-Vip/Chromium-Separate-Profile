@@ -4,6 +4,8 @@
 
 基于 [ungoogled-chromium](https://github.com/ungoogled-software/ungoogled-chromium-windows) 的多环境指纹隔离启动器。交互式创建、独立缓存、指纹由 CDP 真实对齐。
 
+**当前版本 v2.3.0**（2026-12-28）：在 v2.1 基础上完成一轮资源优化与隔离加固——全局启动参数真正生效、实例注册与运行锁、调试端口动态分配并校验归属、CDP 代理 READY 握手、每分身内存监控、干净扩展模板；CDP 初始化去重、默认不刷新页面、按需订阅、状态统一回收、批量启动限流、空闲提醒、扩展白名单、环境角标默认关闭、启动窗口自动退出、日志分级轮转与脱敏。详见 [CHANGELOG.md](CHANGELOG.md)。
+
 > **合规声明**：本项目用于个人隐私保护、多账号环境隔离与兼容性测试（例如在同一台机器上模拟不同系统 / 地区 / 语言环境验证页面表现）。它只在本地启动浏览器并设置浏览器自身的参数，不收集、不上传任何数据，也不攻击或干扰任何第三方服务。使用时请遵守你所在地区的法律法规，以及你访问的网站 / 服务的服务条款；因使用本项目产生的任何后果由使用者自行承担，作者不承担责任。本项目与 Google、Chromium 项目无隶属关系。
 
 ```
@@ -26,6 +28,13 @@ src\
   monitor.ps1           共享进程树和内存采样
   logging.ps1 / .js     启动器、监控器和代理的日志分级、脱敏与轮转
   profile-stats.ps1     查看分身统计
+tests\
+  cdp-agent.test.js     CDP 代理模拟回归测试（node --test）
+  cdp-lifecycle.test.js 生命周期与状态回收测试
+  logging.test.js       日志轮转与脱敏测试
+  mock-browser.cjs      模拟浏览器端点
+  p0-windows.ps1        Windows 无浏览器回归脚本
+  p1-resources-windows.ps1 资源限流与空闲策略回归脚本
 ```
 
 ---
@@ -291,7 +300,7 @@ navigator.geolocation.getCurrentPosition = function getCurrentPosition(success) 
 
 | 选项 | 作用 |
 |---|---|
-| 新建分身 | 进入 7 步交互流程 |
+| 新建分身 | 进入 9 步交互流程 |
 | 启动已有分身 | 列出所有分身，选一个启动 |
 | 扩展管理 | 查看 / 生成 / 刷新扩展模板 |
 | 打开数据目录 | 资源管理器打开 |
@@ -305,6 +314,8 @@ navigator.geolocation.getCurrentPosition = function getCurrentPosition(success) 
 | 2 个分身在跑 | ✅ 独立窗口、独立 cookie |
 | 分身 + 日常使用的正常浏览器 | ✅ 互不影响 |
 | 同时访问同一个网站 | ✅ 各自独立会话 |
+
+批量启动有并发上限：同一 `dataRoot` 下最多同时初始化 `resources.maxConcurrentStarts` 个分身（默认 2），超出的排队等待（最长 120 秒，按 Esc 取消），已运行的分身不占名额。空闲管理默认开启提醒：分身连续空闲 `resources.idleTimeoutMinutes` 分钟（默认 30，设 0 关闭）后在 `memory.jsonl` 记录一次 `IDLE_NOTIFY`，**默认绝不自动关闭**；只有显式把 `resources.idleAction` 设为 `"close"` 时，才会对唯一且已最小化的主窗口请求一次正常关闭，不强制退出。判定刻意保守，信号不足时跳过并记录原因。
 
 调试端口优先在 `portBase` 和 `portSpan` 指定的范围内动态预留，耗尽后由系统分配。将 `portBase` 设为 `0` 可直接使用系统分配。若监听 PID 不符或端点校验失败，启动器拒绝挂接。
 
@@ -397,8 +408,34 @@ function (locales, options = {}) { Object.assign(options, { timeZone: Date.prefs
     "portSpan": 100,
     "startupTimeoutMs": 20000,
     "commandTimeoutMs": 6000,
+    "reloadRestoredPages": false,  // 旧版 Chromium 兼容开关，默认不刷新恢复页
     "brandName": "Google Chrome"
   },
+
+  "monitor": { "intervalSeconds": 15 },   // 共享监控采样间隔（秒）
+
+  "resources": {
+    "maxConcurrentStarts": 2,     // 批量启动并发上限，超出排队
+    "idleTimeoutMinutes": 30,     // 空闲提醒阈值（分钟），0 关闭
+    "idleAction": "notify",       // notify 只提醒；close 需显式开启
+    "autoCloseLauncher": true     // 启动就绪后自动退出启动窗口
+  },
+
+  "logging": {
+    "level": "warn",              // debug / info / warn / error
+    "maxFileSizeMB": 5,           // 单文件上限，轮转保留
+    "maxFiles": 3,                // 含当前文件共 3 份
+    "redactUrls": true            // 日志隐藏网址与坐标
+  },
+
+  "extensions": {
+    "enabled": false,             // 干净扩展模板，默认关闭
+    "allowedExtensions": [],      // 白名单，非空时只加载命中包
+    "disabledExtensions": [],     // 黑名单，优先于白名单
+    "pinnedToToolbar": true       // 仅新建时请求固定图标
+  },
+
+  "envBadge": { "enabled": false },  // 环境角标默认关闭
 
   "defaults": {               // 各步骤的默认项
     "system": "Windows",
@@ -459,7 +496,8 @@ function (locales, options = {}) { Object.assign(options, { timeZone: Date.prefs
 5. **`navigator.userAgentData` 在高版本可能要求 HTTPS 才返回 high-entropy**，已实测本地可用。
 6. **CDP 端口是本地明文监听的** — 同一台机器上的其它进程可以连上去。单人使用问题不大，多用户共用一台机器要注意。
 7. **时区覆盖不等于"真的在东京"** — 站点真正的判据是「时区 ↔ IP 归属」是否自洽。出口 IP 由软路由 / 代理节点决定，需确保每个分身所用节点与所选地区匹配。
-8. **定位是 JS 层伪装** — 不改变 `navigator.permissions` 状态，也不影响浏览器底层的定位实现。做深度原型校验的站点可以识破，按需求定位权重不高，这个精度已够用。
+8. **每个分身都是完整的 Chromium 进程组加一个 Node 代理** — 这是独立用户数据目录换来的隔离代价，内存随分身数近似线性增长。用 3.6 的监控与 `profile-stats.ps1` 实测每分身私有驻留内存，再决定同时开几个；批量启动限流与空闲提醒只能削峰和回收闲置，不能消除单实例基础成本。
+9. **定位是 JS 层伪装** — 不改变 `navigator.permissions` 状态，也不影响浏览器底层的定位实现。做深度原型校验的站点可以识破，按需求定位权重不高，这个精度已够用。
 
 ---
 
@@ -479,6 +517,15 @@ function (locales, options = {}) { Object.assign(options, { timeZone: Date.prefs
 **中文乱码**
 `src\fingerprint.ps1` 必须保持 UTF-8 **with BOM**。用 VS Code 保存时选 "UTF-8 with BOM"。`launcher.bat` 只用 ASCII，不要往里加中文。
 
+**启动时提示排队等待**
+同时初始化的分身已达 `resources.maxConcurrentStarts`（默认 2）。等前面的分身就绪会自动继续，按 Esc 可取消本次启动；调大该值会抬高批量启动的内存峰值。
+
+**找不到 agent.log**
+`logging.level` 默认 `warn`，正常启动不写诊断日志。排查时改成 `"info"` 或 `"debug"` 后重新启动分身。
+
+**收到空闲提醒 / 分身被请求关闭**
+默认 `idleAction` 为 `notify`，只在 `memory.jsonl` 记录 `IDLE_NOTIFY`，不会关浏览器。若分身被请求关闭，说明配置里显式设了 `"close"`；改回 `notify` 或把 `idleTimeoutMinutes` 设为 0 即可。
+
 **想恢复成纯命令行模式**
 `"cdp": { "enabled": false }`。此时 UA 和语言仍然生效，但 platform / CH / 时区 / 屏幕会回到真实值——对于「系统选了 macOS」的分身，这会立刻产生矛盾，只建议在「系统选 Windows」时这样用。
 
@@ -490,4 +537,6 @@ function (locales, options = {}) { Object.assign(options, { timeZone: Date.prefs
 - **时区默认开启**：需求里写"暂不处理"，但既然已经走 CDP，时区是零成本的，而且地区与语言、UA 不一致时，时区是最后的兜底证据。想关就把 `presets\regions.json` 里对应地区的 `timezone` 置空。
 - **同名拒绝而不是覆盖**：避免误操作把已有登录态删掉。
 - **每个分身独立 `.lnk`**：满足"双击就能启动"的要求，`WindowStyle = 7` 让黑框不闪。
+- **不用 `--single-process` / `--no-sandbox` 省内存**：前者破坏多进程故障隔离，后者降低浏览器安全性；资源优化走限流、空闲回收与 CDP 精简，不动安全边界。
+- **空闲默认只提醒不关闭、角标默认关闭**：自动关浏览器可能丢未保存数据，角标会把项目名暴露给网页；两者都改为显式开启才生效。
 - **最大化而非全屏**：最大化更接近日常使用，也不会隐藏地址栏导致行为异常。

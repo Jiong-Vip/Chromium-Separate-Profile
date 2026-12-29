@@ -224,7 +224,7 @@ function Test-Runner([string]$Dir, $Reports) {
         $runner = Join-Path $work 'run-all-windows.ps1'
         [IO.File]::Copy((Join-Path $PSScriptRoot 'run-all-windows.ps1'), $runner)
         $expected = @()
-        foreach ($suite in 'p0', 'p1-resources', 'config-validation', 'isolation', 'browser') {
+        foreach ($suite in 'p0', 'p1-resources', 'config-validation', 'isolation', 'lifecycle', 'browser') {
             $issue = $case.issues.$suite
             if ($issue -eq 'missing') { continue }
             $stub = "'called $suite'"

@@ -26,6 +26,8 @@ src\
   config-migration.ps1  v0 备份与迁移
   chrome-args.ps1       启动参数合并与校验
   instance.ps1          目录、运行锁、端口和实例记录
+  lifecycle.ps1         状态迁移、事件和残留登记回收
+  manage.ps1            分身列表、详情、关闭和重启
   extensions.ps1        干净扩展模板
   cdp-agent.js          指纹对齐代理（DevTools 协议）
   monitor.ps1           共享进程树和内存采样
@@ -41,6 +43,8 @@ tests\
   p0-windows.ps1        Windows 无浏览器回归脚本
   p1-resources-windows.ps1 资源限流与空闲策略回归脚本
   isolation-windows.ps1 存储隔离、迁移和拒绝写入回归脚本
+  lifecycle-windows.ps1 无浏览器生命周期和管理命令测试
+  lifecycle.test.js / management.test.js 状态机与管理命令纯逻辑测试
   browser-matrix-windows.ps1 真实 Chromium 环境矩阵（Windows）
   browser-matrix-client.cjs / browser-matrix-server.cjs 真机客户端与本地测试页
   browser-matrix-logic.cjs / browser-matrix.test.js 纯逻辑断言与 Linux 测试
@@ -58,9 +62,10 @@ tests\
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\run-all-windows.ps1
 ```
 
-入口按顺序运行 `p0`、`p1-resources`、`config-validation`、`isolation`、`browser`，最后打印通过、失败、跳过数量和失败清单。只跑一个套件时使用 `-Only`，例如：
+入口按顺序运行 `p0`、`p1-resources`、`config-validation`、`isolation`、`lifecycle`、`browser`，最后打印通过、失败、跳过数量和失败清单。`lifecycle` 用临时登记和进程替身验证状态迁移、查询、关闭和重启，无需浏览器。只跑一个套件时使用 `-Only`，例如：
 
 ```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\run-all-windows.ps1 -Only lifecycle
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\run-all-windows.ps1 -Only browser
 ```
 
@@ -365,6 +370,7 @@ navigator.geolocation.getCurrentPosition = function getCurrentPosition(success) 
 | 启动已有分身 | 列出所有分身，选一个启动 |
 | 扩展管理 | 查看 / 生成 / 刷新扩展模板 |
 | 打开数据目录 | 资源管理器打开 |
+| 管理运行中分身 | 第 5 项，列出分身、查看详情、正常关闭或重启 |
 
 ### 3.6 并行运行
 
@@ -393,6 +399,30 @@ navigator.geolocation.getCurrentPosition = function getCurrentPosition(success) 
 - `level` 可选 `debug`、`info`、`warn`、`error`，仅写入所选级别及更严重的诊断。默认 `warn`，正常启动可能没有 `agent.log`。采样、生命周期和空闲事件始终保留，不按级别过滤。
 - `maxFileSizeMB` 默认 `5`，每份按 UTF-8 字节数计，1 MB 按 1,048,576 字节计算。`maxFiles` 默认 `3`，每种日志保留当前文件和 `.1`、`.2` 两份归档，`.1` 最新。设为 `1` 时只留当前文件。单条超过上限或文件被占用时可能跳过该条。统计脚本合并现存归档，早期样本轮出后，汇总仅覆盖保留时段。
 - `redactUrls` 默认 `true`，隐藏网址。设为 `false` 最多保留 HTTP(S) 协议、主机和端口。错误信息中的定位坐标始终隐藏。既有日志不会被回写脱敏。
+
+### 3.7 生命周期与管理命令
+
+从主菜单第 5 项进入管理子菜单，或在仓库根目录按需运行下面的命令。把 `"项目 A"` 换成实际分身名，名称含空格时保留引号。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\manage.ps1 list
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\manage.ps1 status "项目 A"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\manage.ps1 stop "项目 A"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\manage.ps1 restart "项目 A"
+```
+
+| 命令 | 行为 |
+|---|---|
+| `list` | 列出所有保存的分身、状态、浏览器 PID 和本次运行最近一次私有驻留内存合计（MiB）。缺少数据时显示 `-`。 |
+| `status <名称>` | 另显示启动时间（UTC）、调试端口、代理 PID、最近采样时间和最多 5 条近期事件。已关闭的分身可查看退出记录。 |
+| `stop <名称>` | 请求主窗口正常关闭，等待浏览器、代理退出并释放登记。已关闭时直接报告 `closed`。 |
+| `restart <名称>` | 正常关闭后用原有 `profile.json` 启动，沿用启动器的校验、迁移和并发限制。已关闭时直接启动。关闭超时会停止重启。 |
+
+**关闭前请保存工作。** 若有多个窗口或确认对话框，主窗口关闭后浏览器可能仍在运行。正常关闭等待 10 秒，超时会提示并返回非零退出码。先处理剩余窗口。只有明确执行 `.\src\manage.ps1 stop "项目 A" --force` 才会在正常关闭超时后再次核对身份，强制结束该浏览器主进程，再等待最多 5 秒。此操作可能丢失未保存的数据。菜单和 `restart` 均不会强制结束进程。
+
+每次启动生成新的 `runId`，从 `created` 进入 `starting`。握手成功进入 `ready`，能力受限时为 `degraded`，启动失败记为 `failed`。收到空闲通知后进入 `idle`，恢复活动时回到原来的运行状态。退出经过 `closing` 和 `closed`，在 `memory.jsonl` 中对应 `EXITING` 和 `EXITED`。列表从当前日志和上一个归档的末尾取样，详情会从这两份日志中查找近期事件。长期统计见 3.6。
+
+管理命令按分身 ID 查找 `instance.json`，同时核对 PID 和启动时间。关闭前还会核对运行批次和用户数据目录归属。取得 `instance.lock` 时先回收失效登记（`stale`），不会向复用旧 PID 的进程发送请求。监控器持锁期间由它完成退出登记。若仍在启动或退出，请稍后重试。
 
 ---
 

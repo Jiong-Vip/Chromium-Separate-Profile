@@ -11,6 +11,8 @@
 - **P2-03b** 创建时记录浏览器版本。与当前浏览器相差至少 3 个主版本，或语言、地区、已知时区明显冲突时，发出警告并继续启动。
 - **P2-05a** 新增无浏览器测试入口 `tests\run-all-windows.ps1`，依次运行四个套件，汇总通过、失败、跳过数和失败清单。可用 `-Only isolation` 单跑隔离套件。新增双分身存储与 ID、目录复制、迁移幂等、校验拦截、目录写入被拒和迁移锁超时测试，Node 与 Windows 共用路径及汇总用例。
 - **P2-05b** 新增真实 Chromium 浏览器环境矩阵。`tests\browser-matrix-windows.ps1` 在临时分身中通过 CDP 验证 UA、语言、时区覆盖与不覆盖、地理位置、环境角标、扩展 allowlist、恢复标签页不重复刷新和新标签页初始化去重，并输出可粘贴的版本记录。`run-all-windows.ps1` 默认包含 browser 套件，找不到配置中的浏览器时记录跳过。Node 测试覆盖矩阵比对与版本记录格式化。
+- **P2-04a** 在原有 `instance.lock` 和 `instance.json` 上统一实例生命周期（`created`、`starting`、`ready`、`degraded`、`idle`、`closing`、`closed`、`failed`）。`memory.jsonl` 记录迁移前后状态和原因，非法迁移记为 `INVALID_TRANSITION` 并报错。空闲通知后恢复活动会回到原有就绪或降级状态。接管实例锁时核对 PID 和启动时间，回收已失效的启动中或就绪登记并记录 `stale`。退出后仍清除活动登记。新增无浏览器 Windows 套件，可用 `tests\run-all-windows.ps1 -Only lifecycle` 单跑。
+- **P2-04b** 新增 `src\manage.ps1` 的 `list`、`status`、`stop`、`restart` 命令和主菜单第 5 项「管理运行中分身」。支持查看本次内存采样与最近事件，回收失效登记，按 PID、启动时间、运行批次和数据目录核对关闭目标。正常关闭等待 10 秒，只有 `stop <名称> --force` 才可在超时后强制退出。重启沿用保存的配置，关闭超时不启动新实例。补充 Node 纯逻辑与 Windows 无浏览器回归测试。
 
 ### 修复
 

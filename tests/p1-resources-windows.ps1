@@ -174,18 +174,24 @@ function Test-IdleManagement {
     $entry.policy.idleTimeoutMinutes = 0
     Update-InstanceIdle $entry $tree $rows $true $false
     Assert-Result (!$entry.idle -and ![IO.File]::Exists($log)) '0 关闭空闲管理'
+    Write-AtomicJson (Join-Path $entry.path 'instance.json') $run
     $entry.policy.idleTimeoutMinutes = 1
     foreach ($ms in 0,15000,30000,45000,60000,75000) {
         $script:MonitorClock.ElapsedMilliseconds = $ms
         Update-InstanceIdle $entry $tree $rows $true $false
     }
     $events = @(Read-TestEvents)
-    Assert-Result ($events.Count -eq 1 -and $events[0].event -eq 'IDLE_NOTIFY' -and $fakeBrowser.calls -eq 0) '默认仅提醒一次'
+    Assert-Result ($events.Count -eq 2 -and $events[0].event -eq 'IDLE_NOTIFY' -and
+        $events[1].event -eq 'IDLE' -and $run.state -ceq 'idle' -and $fakeBrowser.calls -eq 0) '默认仅提醒一次'
     Update-InstanceIdle $entry $tree $rows $false $false
     Update-InstanceIdle $entry $tree $rows $false $false
     $events = @(Read-TestEvents)
-    Assert-Result (!$entry.idle -and $events.Count -eq 2 -and $events[1].event -eq 'IDLE_SKIPPED' -and
-        $events[1].reason) '缺失样本清零，连续失败只记一次原因'
+    Assert-Result (!$entry.idle -and $events.Count -eq 3 -and $events[2].event -eq 'IDLE_SKIPPED' -and
+        $events[2].reason -and $run.state -ceq 'idle') '缺失样本不假报恢复，连续失败只记一次原因'
+    $desktop.foregroundPid = $run.browserPid
+    Update-InstanceIdle $entry $tree $rows $true $false
+    Assert-Result ($run.state -ceq 'degraded') '纯命令行模式恢复活动后仍为降级'
+    $desktop.foregroundPid = 100003
 
     Assert-Rejected { Request-IdleClose $entry $sample } '未授权'
     $run.resources.idleAction = 'close'
@@ -260,6 +266,8 @@ function Test-Logging {
 
     $run = @{ name = '测试日志'; runId = 'rotate'; browserPid = 1
         logging = Get-LoggingPolicy @{ level = 'error'; maxFileSizeMB = (1KB / 1MB) } }
+    Set-InstanceState $run $path 'created'
+    Set-InstanceState $run $path 'starting'
     Set-InstanceState $run $path 'FAILED' $sensitive
     $memory = Join-Path $path 'memory.jsonl'
     foreach ($file in $memory, (Join-Path $path 'instance.json')) {

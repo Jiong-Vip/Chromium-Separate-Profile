@@ -53,7 +53,7 @@ test('retargeting a copy still requires an independent profile ID', () => {
 
 // The Windows suite exercises the actual runner with temporary scripts.
 // Here the same scenarios check selection and totals without parsing logs.
-const suites = ['p0', 'p1-resources', 'config-validation', 'isolation', 'browser'];
+const suites = ['p0', 'p1-resources', 'config-validation', 'isolation', 'lifecycle', 'browser'];
 test('Windows runner exposes each suite exactly once and in execution order', () => {
   const runner = fs.readFileSync(path.join(__dirname, 'run-all-windows.ps1'), 'utf8');
   const values = list => [...list.matchAll(/'([^']+)'/g)].map(match => match[1]);

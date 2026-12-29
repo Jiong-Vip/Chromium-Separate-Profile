@@ -1,5 +1,11 @@
 ﻿# 启动器和共享监控器使用同一份进程身份、文件锁与注册表格式。
 . (Join-Path $PSScriptRoot 'logging.ps1')
+. (Join-Path $PSScriptRoot 'lifecycle.ps1')
+
+# 仅在监控器作用域包装空闲判定。保留原函数，仍由它做采样、复核和通知。
+if ($MyInvocation.ScriptName -eq (Join-Path $PSScriptRoot 'monitor.ps1')) {
+    Set-Alias -Scope Local -Name Update-InstanceIdle -Value Update-LifecycleIdle
+}
 
 function Write-AtomicJson([string]$Path, $Value) {
     $tmp = "$Path.$([guid]::NewGuid().ToString('N')).tmp"
@@ -30,9 +36,20 @@ function Open-InstanceLock([string]$Path, [switch]$Temporary) {
         if ($Temporary) {
             return [IO.FileStream]::new($Path, 'OpenOrCreate', 'ReadWrite', 'None', 1, [IO.FileOptions]::DeleteOnClose)
         }
-        return [IO.File]::Open($Path, 'OpenOrCreate', 'ReadWrite', 'None')
+        $handle = [IO.File]::Open($Path, 'OpenOrCreate', 'ReadWrite', 'None')
     } catch [IO.IOException] {
         if (($_.Exception.GetBaseException().HResult -band 0xffff) -in 32,33) { return $null }
+        throw
+    }
+    # 只有接管实例锁时才检查残留，避免把监控中的正常退出归为 stale。
+    # 启动器、监控器和后续管理入口都在同一锁内重新读取并核对身份。
+    try {
+        if ([IO.Path]::GetFileName($Path) -eq 'instance.lock') {
+            Repair-StaleInstance ([IO.Path]::GetDirectoryName($Path))
+        }
+        return $handle
+    } catch {
+        $handle.Dispose()
         throw
     }
 }
@@ -108,16 +125,23 @@ function Enter-StartSlot([string]$ProjectName, [int]$Limit, [int]$TimeoutMs = 12
     }
 }
 
-function Test-InstanceProcess($ProcessId, $Started) {
-    if (!$ProcessId -or !$Started) { return $false }
+function Get-InstanceProcessIdentity($ProcessId) {
+    if (!$ProcessId) { return }
     $proc = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
-    if (!$proc) { return $false }
+    if (!$proc) { return }
     try {
-        return !$proc.HasExited -and [string]$proc.StartTime.ToUniversalTime().Ticks -eq $Started
+        if (!$proc.HasExited) {
+            return @{ pid = $proc.Id; started = [string]$proc.StartTime.ToUniversalTime().Ticks }
+        }
     } catch [InvalidOperationException] {
         # 进程在查询和读取 StartTime 之间退出。
-        return $false
+        return
     } finally { $proc.Dispose() }
+}
+
+function Test-InstanceProcess($ProcessId, $Started) {
+    if (!$ProcessId -or !$Started) { return $false }
+    return Test-InstanceIdentity $ProcessId $Started (Get-InstanceProcessIdentity $ProcessId)
 }
 
 function Assert-PlainDirectory([string]$Path) {
@@ -313,17 +337,4 @@ function Write-InstanceEvent($Run, [string]$Runtime, [string]$EventName, $Detail
     }
     $json = ConvertTo-Json -InputObject $row -Depth 6 -Compress
     Write-LogLine (Join-Path $Runtime 'memory.jsonl') $json $policy -Prune:($EventName -eq 'STARTING')
-}
-
-function Set-InstanceState($Run, [string]$Runtime, [string]$State, [string]$Reason = '') {
-    $Run.state = $State
-    $Run.reason = Protect-LogMessage $Reason (Get-InstanceLogging $Run).redactUrls
-    Write-AtomicJson (Join-Path $Runtime 'instance.json') $Run
-    Write-InstanceEvent $Run $Runtime $State @{ reason = $Run.reason; port = $Run.port }
-}
-
-function Complete-Instance($Run, [string]$Runtime) {
-    $elapsed = [datetime]::UtcNow - [datetime]::new([long]$Run.browserStarted, [DateTimeKind]::Utc)
-    Write-InstanceEvent $Run $Runtime 'EXITED' @{ durationSeconds = [math]::Round($elapsed.TotalSeconds, 1) }
-    [IO.File]::Delete((Join-Path $Runtime 'instance.json'))
 }

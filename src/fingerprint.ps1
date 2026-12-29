@@ -1249,7 +1249,7 @@ function Invoke-CdpPatch($P, $Run, [string]$Runtime, $Browser, [string]$NodeExe,
                 if ($phase -eq 'FAILED') { throw "代理初始化失败：$($msg.reason)" }
                 if ($phase -eq 'READY' -and !$proc.HasExited -and !$Browser.HasExited -and
                     [datetime]::UtcNow -lt $Deadline) {
-                    Set-InstanceState $Run $Runtime 'READY'
+                    Set-InstanceState $Run $Runtime 'ready' '代理握手 READY'
                     $ready = $true
                     return
                 }
@@ -1288,7 +1288,7 @@ function Show-RunningInstance([string]$Path, $P) {
             throw '运行中的实例记录与当前分身目录或 ID 不符，拒绝复用。请检查复制或迁移情况。'
         }
         if (Test-InstanceProcess $run.browserPid $run.browserStarted) {
-            $desc = $run.state
+            $desc = (Get-InstanceAvailability $run).ToUpperInvariant()
             if ($desc -eq 'READY' -and !(Test-InstanceProcess $run.agentPid $run.agentStarted)) {
                 $desc = 'DEGRADED（代理已退出）'
             }
@@ -1356,16 +1356,11 @@ function Start-Fingerprint($P, [string]$ProjectName) {
         Write-Dim "$($P.system) / $($P.region) / $($P.lang) / $($P.timezone)"
         if ($paths.Count) { Write-Dim "已请求加载 $($paths.Count) 个模板扩展，请在扩展页核对" }
 
-        # 释放预留套接字后仍存在绑定竞争，后续必须验证真实监听 PID 和 CDP 浏览器 PID。
-        if ($reservation) { $reservation.listener.Stop() }
-        $browser = Start-Process -FilePath $script:ChromeExe -ArgumentList $line -PassThru
-        if ($browser.HasExited) { throw '新浏览器进程已退出，拒绝复用旧实例' }
-        $deadline = [datetime]::UtcNow.AddMilliseconds($timeout)
         $run = [ordered]@{
             name = $ProjectName; userDataDir = $P.userDataDir
             profileId = Split-Path $runtime -Leaf
             runId = [guid]::NewGuid().ToString('N')
-            browserPid = $browser.Id; browserStarted = [string]$browser.StartTime.ToUniversalTime().Ticks
+            browserPid = $null; browserStarted = $null
             port = $port; agentPid = $null; agentStarted = $null
             # 监控进程可能早已在运行，按本次启动保存分身策略。
             logging = $script:Logging
@@ -1373,9 +1368,17 @@ function Start-Fingerprint($P, [string]$ProjectName) {
                 idleTimeoutMinutes = $script:Resources.idleTimeoutMinutes
                 idleAction = $script:Resources.idleAction
             }
-            state = 'STARTING'; reason = ''
         }
-        Set-InstanceState $run $runtime 'STARTING'
+        Set-InstanceState $run $runtime 'created' '登记本次启动'
+        Set-InstanceState $run $runtime 'starting' '开始启动浏览器'
+        # 释放预留套接字后仍存在绑定竞争，后续必须验证真实监听 PID 和 CDP 浏览器 PID。
+        if ($reservation) { $reservation.listener.Stop() }
+        $browser = Start-Process -FilePath $script:ChromeExe -ArgumentList $line -PassThru
+        if ($browser.HasExited) { throw '新浏览器进程已退出，拒绝复用旧实例' }
+        $deadline = [datetime]::UtcNow.AddMilliseconds($timeout)
+        $run.browserPid = $browser.Id
+        $run.browserStarted = [string]$browser.StartTime.ToUniversalTime().Ticks
+        Write-AtomicJson $record $run
         $monitorReady = $true
         try { Start-ProfileMonitor } catch {
             $monitorReady = $false
@@ -1391,14 +1394,19 @@ function Start-Fingerprint($P, [string]$ProjectName) {
             Invoke-CdpPatch $P $run $runtime $browser $node $deadline
             Write-Ok "CDP 就绪（READY，端口 $port，代理 PID $($run.agentPid)）"
         } else {
-            Set-InstanceState $run $runtime 'DEGRADED' $reason
+            Set-InstanceState $run $runtime 'degraded' $reason
         }
         Write-Dim "运行记录：$runtime"
-        return ($run.state -eq 'READY' -and $monitorReady)
+        return ((Get-InstanceState $run) -eq 'ready' -and $monitorReady)
     } catch {
-        if ($run) {
-            Set-InstanceState $run $runtime 'FAILED' $_.Exception.Message
-            Write-Warn2 '初始化失败，未确认 CDP 就绪。请关闭本次浏览器窗口后重试。'
+        if ($run -and (Get-InstanceState $run) -in 'created','starting') {
+            Set-InstanceState $run $runtime 'failed' $_.Exception.Message
+            if (!$run.browserStarted) {
+                # Start-Process 本身失败时没有可交给监控器的进程，仍沿用原始错误提示。
+                Complete-Instance $run $runtime '未取得浏览器进程身份'
+            } else {
+                Write-Warn2 '初始化失败，未确认 CDP 就绪。请关闭本次浏览器窗口后重试。'
+            }
         }
         throw
     } finally {
@@ -1511,6 +1519,7 @@ function Show-MainMenu {
         '启动已有分身'
         '扩展管理   查看 / 生成 / 刷新扩展模板'
         '打开数据目录'
+        '管理运行中分身   查看 / 关闭 / 重启'
     )
     return (Read-Menu -Prompt '请选择' -Items $items -Default 0)
 }
@@ -1633,6 +1642,11 @@ function Main {
         1 { Start-ExistingMenu; return }
         2 { Show-ExtMenu; return }
         3 { Start-Process explorer.exe $script:DataRoot; return }
+        4 {
+            . (Join-Path $PSScriptRoot 'manage.ps1')
+            Show-ManagementMenu
+            return
+        }
     }
 
     # choice 0 = 新建

@@ -1,0 +1,32 @@
+{
+  "valid": [
+    { "args": ["list"], "command": "list", "name": null, "force": false },
+    { "args": ["STATUS", "测试 A"], "command": "status", "name": "测试 A", "force": false },
+    { "args": ["stop", "A [01]"], "command": "stop", "name": "A [01]", "force": false },
+    { "args": ["stop", "A", "--force"], "command": "stop", "name": "A", "force": true },
+    { "args": ["restart", "A"], "command": "restart", "name": "A", "force": false }
+  ],
+  "invalid": [
+    [], ["kill", "A"], ["list", "A"], ["status"], ["restart"], ["stop"],
+    ["status", ""], ["stop", "../A"], ["stop", "_runtime"], ["stop", "CON"],
+    ["stop", "--force"], ["stop", "--force", "A"], ["stop", "A", "-Force"],
+    ["stop", "A", "--FORCE"], ["stop", "A", "--force=true"],
+    ["stop", "A", "--force", "--force"], ["stop", "A", "B"],
+    ["status", "A", "--force"], ["restart", "A", "--force"]
+  ],
+  "summary": [
+    { "name": "测试 A", "state": "ready", "pid": 321, "mib": 123.5, "line": "测试 A    ready    PID=321    123.50 MiB" },
+    { "name": "B", "state": "idle", "pid": 12, "mib": 0, "line": "B    idle    PID=12    0.00 MiB" },
+    { "name": "C", "state": "degraded", "pid": 44, "mib": null, "line": "C    degraded    PID=44    -" },
+    { "name": "D", "state": "closed", "pid": null, "mib": null, "line": "D    closed    PID=-    -" }
+  ],
+  "pending": [
+    { "browser": true, "ms": 0, "limit": 10000, "force": true, "decision": "wait" },
+    { "browser": true, "ms": 9999, "limit": 10000, "force": false, "decision": "wait" },
+    { "browser": true, "ms": 10000, "limit": 10000, "force": false, "decision": "timeout" },
+    { "browser": true, "ms": 10001, "limit": 10000, "force": true, "decision": "force" },
+    { "browser": false, "ms": 10000, "limit": 10000, "force": true, "decision": "timeout" },
+    { "browser": false, "ms": 4500, "limit": 5000, "force": false, "decision": "wait" },
+    { "browser": true, "ms": 5000, "limit": 5000, "force": false, "decision": "timeout" }
+  ]
+}

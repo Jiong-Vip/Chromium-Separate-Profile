@@ -26,6 +26,8 @@ src\
   config-migration.ps1  v0 backups and migration
   chrome-args.ps1       Flag merging and validation
   instance.ps1          Directory, lock, port and instance checks
+  lifecycle.ps1         State transitions, events and stale record cleanup
+  manage.ps1            List, inspect, stop and restart profiles
   extensions.ps1        Clean extension templates
   monitor.ps1           Shared process tree and memory sampling
   logging.ps1 / .js     Launcher, monitor and agent log levels, redaction and rotation
@@ -41,6 +43,8 @@ tests\
   p0-windows.ps1        Windows no-browser regression script
   p1-resources-windows.ps1 Resource throttling and idle-policy regression script
   isolation-windows.ps1 Storage isolation, migration, and write-denial regression script
+  lifecycle-windows.ps1 Browser-free lifecycle and management tests
+  lifecycle.test.js / management.test.js State machine and command logic tests
   browser-matrix-windows.ps1 Real Chromium environment matrix (Windows)
   browser-matrix-client.cjs / browser-matrix-server.cjs Real-browser client and local test page
   browser-matrix-logic.cjs / browser-matrix.test.js Pure assertions and Linux tests
@@ -58,9 +62,10 @@ From the repository root, use Windows PowerShell 5.1 or PowerShell 7:
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\run-all-windows.ps1
 ```
 
-The entry point runs `p0`, `p1-resources`, `config-validation`, `isolation`, and `browser` in that order, then prints pass, failure, and skip totals with a failure list. Run one suite with `-Only`, for example:
+The entry point runs `p0`, `p1-resources`, `config-validation`, `isolation`, `lifecycle` and `browser` in that order, then prints pass, failure and skip totals with a failure list. The `lifecycle` suite tests transitions, queries, shutdown and restart with temporary records and stub processes. It needs no browser. Use `-Only` to run a single suite.
 
 ```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\run-all-windows.ps1 -Only lifecycle
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\run-all-windows.ps1 -Only browser
 ```
 
@@ -366,6 +371,7 @@ On launch you first enter the main menu:
 | Launch Existing Profile (启动已有分身) | Lists all profiles; pick one to launch |
 | Extension Management (扩展管理) | View / generate / refresh the extension template |
 | Open Data Directory (打开数据目录) | Opens it in Explorer |
+| Manage Running Profiles (管理运行中分身) | Option 5 lists profiles and lets you inspect, gracefully stop or restart one |
 
 ### 3.6 Running in parallel
 
@@ -394,6 +400,30 @@ In `config.json`, `logging` controls each profile's `agent.log` and `memory.json
 - `level` accepts `debug`, `info`, `warn` and `error`. Only diagnostics at or above this threshold are written. With the default `warn`, a normal launch may produce no `agent.log`. Sampling, lifecycle and idle events are independent of this filter.
 - `maxFileSizeMB` defaults to `5` per file, measured in UTF-8 bytes at 1,048,576 bytes per MB. `maxFiles` defaults to `3` per log, including the current file and archives `.1` and `.2`, newest first. Set it to `1` to keep only the current file. Oversized entries or writes blocked by a lock may be skipped. Statistics combine retained files and cover only the remaining samples after rotation.
 - `redactUrls` defaults to `true` and hides URLs. Setting it to `false` allows only the scheme, host and port for HTTP(S) URLs. Error messages always mask geolocation coordinates. Existing logs are left unchanged.
+
+### 3.7 Lifecycle and management commands
+
+Choose option 5 in the main menu or run the command you need from the repository root. Replace `"Project A"` with the saved profile name. Keep the quotes around names containing spaces.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\manage.ps1 list
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\manage.ps1 status "Project A"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\manage.ps1 stop "Project A"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\manage.ps1 restart "Project A"
+```
+
+| Command | Behavior |
+|---|---|
+| `list` | Lists every saved profile, its state, browser PID and latest private working set total (MiB) for this run. Missing values appear as `-`. |
+| `status <name>` | Adds the start time (UTC), debug port, agent PID, latest sample time and up to five recent events. Closed profiles retain exit history. |
+| `stop <name>` | Requests a graceful main-window close and waits for the browser, agent and registration to clear. Reports `closed` if already stopped. |
+| `restart <name>` | Stops gracefully and launches from the saved `profile.json` using the usual validation, migration and startup limits. Starts a closed profile directly. A stop timeout cancels the restart. |
+
+**Save your work first.** Other windows or confirmation dialogs can keep the browser running. Graceful shutdown waits 10 seconds and reports a timeout with a nonzero exit code. Check any remaining windows first. Only an explicit `.\src\manage.ps1 stop "Project A" --force` rechecks identity after that timeout, forcibly ends the browser's main process and waits up to 5 more seconds. This can lose unsaved data. The menu and `restart` never force termination.
+
+Each launch gets a new `runId` and moves from `created` to `starting`. A successful handshake leads to `ready`, limited functionality to `degraded` and startup failure to `failed`. An idle notification enters `idle`. Activity restores the previous running state. Shutdown passes through `closing` and `closed`, logged as `EXITING` and `EXITED` in `memory.jsonl`. The list reads the tails of the current log and the previous archive. Status searches both files for recent events. See 3.6 for longer-term statistics.
+
+Commands locate `instance.json` by profile ID and check both PID and start time. Closing also checks the run ID and ownership of the user data directory. On acquiring `instance.lock`, the command reclaims stale registrations before reporting. A process that reused an old PID receives no close request. While the monitor owns the lock it handles exit records. Retry shortly if a launch or exit is still in progress.
 
 ---
 

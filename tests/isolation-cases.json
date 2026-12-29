@@ -12,9 +12,10 @@
     { "dir": "工作 A\\profile", "relative": true, "valid": false }
   ],
   "reports": [
-    { "passed": 5, "failed": [], "skipped": 0 },
-    { "issues": { "p0": "throw", "config-validation": "exit" }, "passed": 3, "failed": ["p0", "config-validation"], "skipped": 0 },
-    { "only": "isolation", "issues": { "p0": "throw" }, "passed": 1, "failed": [], "skipped": 4 },
-    { "only": "p1-resources", "issues": { "p1-resources": "missing" }, "passed": 0, "failed": ["p1-resources"], "skipped": 4 }
+    { "passed": 6, "failed": [], "skipped": 0 },
+    { "issues": { "p0": "throw", "config-validation": "exit" }, "passed": 4, "failed": ["p0", "config-validation"], "skipped": 0 },
+    { "only": "lifecycle", "passed": 1, "failed": [], "skipped": 5 },
+    { "only": "isolation", "issues": { "p0": "throw" }, "passed": 1, "failed": [], "skipped": 5 },
+    { "only": "p1-resources", "issues": { "p1-resources": "missing" }, "passed": 0, "failed": ["p1-resources"], "skipped": 5 }
   ]
 }

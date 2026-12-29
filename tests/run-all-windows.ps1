@@ -1,7 +1,7 @@
 ﻿# Windows PowerShell 5.1 / PowerShell 7。按套件计数，-Only 未选中的套件计为跳过。
 # 示例：.\tests\run-all-windows.ps1 -Only isolation
 param(
-    [ValidateSet('p0', 'p1-resources', 'config-validation', 'isolation', 'browser')]
+    [ValidateSet('p0', 'p1-resources', 'config-validation', 'isolation', 'lifecycle', 'browser')]
     [string]$Only
 )
 
@@ -11,7 +11,7 @@ if ([Environment]::OSVersion.Platform -ne 'Win32NT') { throw '请在 Windows 运
 $passed = 0
 $skipped = 0
 $failures = @()
-foreach ($suite in 'p0', 'p1-resources', 'config-validation', 'isolation', 'browser') {
+foreach ($suite in 'p0', 'p1-resources', 'config-validation', 'isolation', 'lifecycle', 'browser') {
     if ($Only -and $Only -ne $suite) {
         Write-Host "[SKIP] $suite"
         $skipped++

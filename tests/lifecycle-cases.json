@@ -1,0 +1,37 @@
+{
+  "transitions": {
+    "closed": ["created"],
+    "created": ["starting", "failed", "closing"],
+    "starting": ["ready", "degraded", "failed", "closing"],
+    "ready": ["degraded", "idle", "closing"],
+    "degraded": ["idle", "closing"],
+    "idle": ["ready", "degraded", "closing"],
+    "failed": ["closing"],
+    "closing": ["closed"]
+  },
+  "events": {
+    "created": "CREATED",
+    "starting": "STARTING",
+    "ready": "READY",
+    "degraded": "DEGRADED",
+    "idle": "IDLE",
+    "closing": "EXITING",
+    "closed": "EXITED",
+    "failed": "FAILED"
+  },
+  "browser": { "pid": 321, "started": "638710000000000001" },
+  "staleCases": [
+    { "name": "starting, no process", "state": "starting", "stale": true },
+    { "name": "ready, no process", "state": "READY", "stale": true },
+    { "name": "same PID with adjacent ticks", "state": "ready", "observed": { "pid": 321, "started": "638710000000000002" }, "stale": true },
+    { "name": "different PID, equal ticks", "state": "STARTING", "observed": { "pid": 322, "started": "638710000000000001" }, "stale": true },
+    { "name": "missing observed start time", "state": "ready", "observed": { "pid": 321 }, "stale": true },
+    { "name": "starting before PID registration", "state": "starting", "unregistered": true, "stale": true },
+    { "name": "live browser before handshake", "state": "STARTING", "observed": { "pid": 321, "started": "638710000000000001" }, "stale": false },
+    { "name": "live browser after handshake", "state": "ready", "observed": { "pid": 321, "started": "638710000000000001" }, "stale": false },
+    { "name": "legacy record without state", "stale": false },
+    { "name": "already closing", "state": "EXITING", "stale": false },
+    { "name": "failed handshake", "state": "failed", "stale": false },
+    { "name": "already closed", "state": "closed", "stale": false }
+  ]
+}

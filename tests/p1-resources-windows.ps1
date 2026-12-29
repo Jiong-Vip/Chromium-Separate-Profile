@@ -25,7 +25,7 @@ function Assert-Rejected([scriptblock]$Action, [string]$Pattern) {
     throw "应当拒绝：$Pattern"
 }
 
-$script:DataRoot = Join-Path $PSScriptRoot ("资源测试 " + [guid]::NewGuid().ToString('N'))
+$script:DataRoot = Join-Path ([IO.Path]::GetTempPath()) ("资源测试 " + [guid]::NewGuid().ToString('N'))
 $script:RuntimeRoot = Join-Path $script:DataRoot '_runtime'
 . (Join-Path $src 'monitor.ps1') -RuntimeRoot $script:RuntimeRoot -IntervalSeconds 15
 
@@ -72,15 +72,15 @@ function Test-StartQueue {
     function Start-Process { throw '禁止启动浏览器' }
     function Get-BrowserOwners { throw '模拟启动准备失败' }
     $script:Resources = Get-ResourcePolicy @{ maxConcurrentStarts = 1 }
-    $profile = @{ name = '测试甲'; userDataDir = Join-Path $script:DataRoot '测试甲\profile' }
-    [void][IO.Directory]::CreateDirectory($profile.userDataDir)
-    Assert-Rejected { Start-Fingerprint $profile $profile.name } '模拟启动准备失败'
+    $testProfile = @{ name = '测试甲'; userDataDir = Join-Path $script:DataRoot '测试甲\profile' }
+    [void][IO.Directory]::CreateDirectory($testProfile.userDataDir)
+    Assert-Rejected { Start-Fingerprint $testProfile $testProfile.name } '模拟启动准备失败'
     $slot = Enter-StartSlot '回收' 1 300
     try {
-        $path = Resolve-ProfileInstance $profile $profile.name
+        $path = Resolve-ProfileInstance $testProfile $testProfile.name
         $lock = Open-InstanceLock (Join-Path $path 'instance.lock')
         Assert-Result ($null -ne $lock) '准备失败时释放分身锁'
-        try { Start-Fingerprint $profile $profile.name } finally { $lock.Dispose() }
+        try { Start-Fingerprint $testProfile $testProfile.name } finally { $lock.Dispose() }
         Assert-Result (![IO.File]::Exists((Join-Path $path 'instance.json'))) '重复启动不排队、不登记假实例'
     } finally { $slot.Dispose() }
 }
@@ -162,7 +162,7 @@ function Test-IdleManagement {
     function Test-IdleCloseWindow { return $safeWindow }
     function Get-Process { return $fakeBrowser }
     $fakeBrowser = [pscustomobject]@{ Id = $run.browserPid; StartTime = $now; HasExited = $false; calls = 0 }
-    $fakeBrowser | Add-Member ScriptMethod Dispose { }
+    $fakeBrowser | Add-Member ScriptMethod Dispose { return }
     $fakeBrowser | Add-Member ScriptMethod CloseMainWindow { $this.calls++; return $true }
     $ownerId = $run.browserPid
     $safeWindow = $true
@@ -270,7 +270,7 @@ function Test-Logging {
     }
     Assert-Result (((Get-LogArchiveNumbers $memory) -join ',') -eq '2,1') '当前文件和两份归档'
     foreach ($file in $memory, "$memory.1", "$memory.2") {
-        Assert-Result ([IO.FileInfo]::new($file).Length -le 1KB) '按字节轮转'
+        Assert-Result ([IO.FileInfo]::new($file).Length -le 1024) '按字节轮转'
     }
     # 用隔离的配置运行离线统计，避免读取真实分身。
     $tempSrc = Join-Path $script:DataRoot 'src'

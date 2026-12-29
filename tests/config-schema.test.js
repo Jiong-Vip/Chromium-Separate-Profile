@@ -125,6 +125,35 @@ test('recursive defaults preserve explicit zero, false, arrays, comments and cus
   assert.deepEqual(doc.cdp, { ...examples.v1Defaults.config.cdp, _comment_a: ['x'], future: null });
 });
 
+// Project v0 onto the actual schema, then check the JSON round trip and a
+// second expansion independently of the launcher's version guard.
+for (const [kind, rule] of Object.entries(schemas)) {
+  for (const version of ['missing', 'zero']) {
+    test(kind + ' migration reaches a fixed point from ' + version + ' schemaVersion', () => {
+      const explicit = kind === 'config'
+        ? { defaults: { region: 'USA' }, resources: { idleTimeoutMinutes: 0, autoCloseLauncher: false } }
+        : { region: 'USA', timezone: '', extraFlags: ['--ok'], geoLat: null };
+      const original = { ...examples[kind], ...explicit, future: { values: [false, 0, null] } };
+      if (version === 'zero') original.schemaVersion = 0;
+      const doc = structuredClone(original);
+      applyDefaults(rule, doc);
+      doc.schemaVersion = rule.properties.schemaVersion.default;
+      const owner = kind === 'config' ? doc.defaults : doc;
+      if (owner.region === 'USA') owner.region = 'US';
+
+      const expected = { ...original, ...structuredClone(examples.v1Defaults[kind]) };
+      if (kind === 'config') Object.assign(expected.resources, explicit.resources);
+      else Object.assign(expected, { region: 'US', extraFlags: explicit.extraFlags });
+      assert.deepEqual(doc, expected);
+      const persisted = JSON.stringify(doc);
+      const again = JSON.parse(persisted);
+      applyDefaults(rule, again);
+      assert.equal(JSON.stringify(again), persisted);
+      assert.deepEqual(inspect(rule, again), { errors: [], warnings: ['future'] });
+    });
+  }
+}
+
 // Static contracts only. The Windows suite exercises file locks, collisions,
 // failure cleanup and both real entry points without a browser.
 const script = filename => fs.readFileSync(path.join(__dirname, '../src', filename), 'utf8');

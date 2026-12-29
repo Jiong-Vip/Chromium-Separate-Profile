@@ -1,0 +1,20 @@
+{
+  "projects": ["工作 A", "工作 AB"],
+  "bindings": [
+    { "dir": "工作 A\\profile", "valid": true },
+    { "dir": "工作 a\\PROFILE\\", "valid": true },
+    { "dir": "工作 AB\\..\\工作 A\\profile", "valid": true },
+    { "dir": "工作 AB\\profile", "valid": false },
+    { "dir": "工作 A\\..\\工作 AB\\profile", "valid": false },
+    { "dir": "工作 A\\profile\\Default", "valid": false },
+    { "dir": "工作 A\\profile-old", "valid": false },
+    { "dir": "工作 A\\profile", "name": "工作 AB", "valid": false },
+    { "dir": "工作 A\\profile", "relative": true, "valid": false }
+  ],
+  "reports": [
+    { "passed": 5, "failed": [], "skipped": 0 },
+    { "issues": { "p0": "throw", "config-validation": "exit" }, "passed": 3, "failed": ["p0", "config-validation"], "skipped": 0 },
+    { "only": "isolation", "issues": { "p0": "throw" }, "passed": 1, "failed": [], "skipped": 4 },
+    { "only": "p1-resources", "issues": { "p1-resources": "missing" }, "passed": 0, "failed": ["p1-resources"], "skipped": 4 }
+  ]
+}

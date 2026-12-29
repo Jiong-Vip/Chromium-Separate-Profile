@@ -40,6 +40,62 @@ tests\
   mock-browser.cjs      模拟浏览器端点
   p0-windows.ps1        Windows 无浏览器回归脚本
   p1-resources-windows.ps1 资源限流与空闲策略回归脚本
+  isolation-windows.ps1 存储隔离、迁移和拒绝写入回归脚本
+  browser-matrix-windows.ps1 真实 Chromium 环境矩阵（Windows）
+  browser-matrix-client.cjs / browser-matrix-server.cjs 真机客户端与本地测试页
+  browser-matrix-logic.cjs / browser-matrix.test.js 纯逻辑断言与 Linux 测试
+```
+
+---
+
+## 测试
+
+### 一条命令运行全部套件
+
+在 Windows PowerShell 5.1 或 PowerShell 7 中，从仓库根目录运行：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\run-all-windows.ps1
+```
+
+入口按顺序运行 `p0`、`p1-resources`、`config-validation`、`isolation`、`browser`，最后打印通过、失败、跳过数量和失败清单。只跑一个套件时使用 `-Only`，例如：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\run-all-windows.ps1 -Only browser
+```
+
+### 真机浏览器矩阵
+
+`browser` 套件会读取 `config.json` 的 `chromeExe`，在 `%TEMP%` 新建带唯一名称的临时分身和本地测试页面，启动真实 Chromium 及 CDP 代理。它不读取或修改 `config.json` 的 `dataRoot`，退出时清理临时进程、扩展和目录。浏览器文件不存在或 Node.js 不可用时输出 `[SKIP] browser` 及原因，并且不算失败。
+
+运行前需要满足以下条件：
+
+- Windows PowerShell 5.1 或 PowerShell 7。
+- `config.json` 的 `chromeExe` 指向可启动的 Chromium/Chrome 文件。
+- Node.js 22 或更新版本，CDP 代理需要内置 WebSocket 支持。
+- 当前用户可以在系统临时目录创建文件，并允许回环 HTTP 和 CDP 端口。
+
+矩阵会逐项输出实测值，覆盖 UA 与分身配置一致、`navigator.language` 和 `navigator.languages`、显式时区与不覆盖时区、配置地理位置、默认关闭和显式开启的环境角标、扩展 allowlist、新标签页只初始化一次，以及恢复标签页不重复刷新。典型输出如下：
+
+```text
+[PASS] UA/profile 一致: actual="..." expected="..."
+[PASS] 时区: actual="America/Los_Angeles" expected="America/Los_Angeles"
+[PASS] 扩展 allowlist 命中: actual=true expected=true
+[PASS] 恢复标签页请求次数（无重复刷新）: actual=2 expected=2
+BROWSER_MATRIX version=158/158.0.8123.12 date=2026-12-29 results=ua=PASS,language=PASS,...
+矩阵汇总：通过 12，失败 0，总计 12
+```
+
+版本记录可以直接粘贴到兼容性表，建议同时保留完整版本和主版本：
+
+| 日期 | Chrome 主版本 | Chrome 完整版本 | UA | 语言 | 时区覆盖 / 不覆盖 | 地理位置 | 角标 | 扩展 allowlist | 恢复页 / 新标签 | 结果 |
+|---|---:|---|---|---|---|---|---|---|---|---|
+| YYYY-MM-DD | 158 | 158.0.8123.12 | PASS | PASS | PASS / PASS | PASS | PASS | PASS | PASS / PASS | 通过 |
+
+Linux 或 CI 无需浏览器即可运行纯逻辑和现有回归测试：
+
+```bash
+node --test tests/*.test.js
 ```
 
 ---

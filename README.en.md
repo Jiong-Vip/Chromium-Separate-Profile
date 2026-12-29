@@ -40,6 +40,62 @@ tests\
   mock-browser.cjs      Mock browser endpoint
   p0-windows.ps1        Windows no-browser regression script
   p1-resources-windows.ps1 Resource throttling and idle-policy regression script
+  isolation-windows.ps1 Storage isolation, migration, and write-denial regression script
+  browser-matrix-windows.ps1 Real Chromium environment matrix (Windows)
+  browser-matrix-client.cjs / browser-matrix-server.cjs Real-browser client and local test page
+  browser-matrix-logic.cjs / browser-matrix.test.js Pure assertions and Linux tests
+```
+
+---
+
+## Tests
+
+### Run every suite with one command
+
+From the repository root, use Windows PowerShell 5.1 or PowerShell 7:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\run-all-windows.ps1
+```
+
+The entry point runs `p0`, `p1-resources`, `config-validation`, `isolation`, and `browser` in that order, then prints pass, failure, and skip totals with a failure list. Run one suite with `-Only`, for example:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\run-all-windows.ps1 -Only browser
+```
+
+### Real-browser environment matrix
+
+The `browser` suite reads `chromeExe` from `config.json`, creates a uniquely named temporary profile and local test page under `%TEMP%`, and starts real Chromium with the CDP agent. It never reads or modifies `config.json`'s `dataRoot`. Temporary browser processes, extensions, and directories are cleaned up on exit. If the browser file is missing or Node.js is unavailable, the suite prints `[SKIP] browser` with the reason and does not count it as a failure.
+
+Prerequisites are:
+
+- Windows PowerShell 5.1 or PowerShell 7.
+- `config.json` `chromeExe` points to a runnable Chromium or Chrome executable.
+- Node.js 22 or newer, because the CDP agent uses the built-in WebSocket implementation.
+- Permission to create files in the system temporary directory and use loopback HTTP and CDP ports.
+
+The matrix prints measured values for UA/profile consistency, `navigator.language` and `navigator.languages`, timezone override and no-override behavior, configured geolocation, the default-off and explicit-on environment badge, extension allowlist selection, one-time new-tab initialization, and restored-tab refresh count. Typical output looks like this:
+
+```text
+[PASS] UA/profile 一致: actual="..." expected="..."
+[PASS] 时区: actual="America/Los_Angeles" expected="America/Los_Angeles"
+[PASS] 扩展 allowlist 命中: actual=true expected=true
+[PASS] 恢复标签页请求次数（无重复刷新）: actual=2 expected=2
+BROWSER_MATRIX version=158/158.0.8123.12 date=2026-12-29 results=ua=PASS,language=PASS,...
+矩阵汇总：通过 12，失败 0，总计 12
+```
+
+Paste the version line into a compatibility table and retain both the full and major browser versions:
+
+| Date | Chrome major | Chrome full version | UA | Language | Timezone override / no override | Geolocation | Badge | Extension allowlist | Restored page / new tab | Result |
+|---|---:|---|---|---|---|---|---|---|---|---|
+| YYYY-MM-DD | 158 | 158.0.8123.12 | PASS | PASS | PASS / PASS | PASS | PASS | PASS | PASS / PASS | Pass |
+
+Linux or CI can run the pure logic and existing regression tests without a browser:
+
+```bash
+node --test tests/*.test.js
 ```
 
 ---

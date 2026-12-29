@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 if ([Environment]::OSVersion.Platform -ne 'Win32NT') { throw '请在 Windows 运行本测试' }
 $src = Join-Path (Split-Path -Parent $PSScriptRoot) 'src'
 . (Join-Path $src 'fingerprint.ps1')
-$testRoot = Join-Path $PSScriptRoot ("分身 test " + [guid]::NewGuid().ToString('N'))
+$testRoot = Join-Path ([IO.Path]::GetTempPath()) ("分身 test " + [guid]::NewGuid().ToString('N'))
 $script:DataRoot = $testRoot
 $script:RuntimeRoot = Join-Path $script:DataRoot '_runtime'
 . (Join-Path $src 'monitor.ps1') -RuntimeRoot $script:RuntimeRoot

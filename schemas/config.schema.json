@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "config.json",
+  "description": "全局配置。未提供的可选项沿用启动器默认值。各层允许 _comment 开头的注释，其他未知字段只警告。",
+  "type": "object",
+  "required": ["chromeExe", "dataRoot"],
+  "additionalProperties": true,
+  "properties": {
+    "schemaVersion": { "type": "integer", "minimum": 0, "maximum": 1, "default": 1, "description": "缺省或 0 为旧版，启动时备份并迁移到版本 1。" },
+    "chromeExe": { "type": "string", "pattern": "\\S" },
+    "dataRoot": { "type": "string", "pattern": "\\S" },
+    "systemOrder": { "type": "array", "items": { "type": "string", "pattern": "\\S" } },
+    "cdp": {
+      "type": "object", "default": {},
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "nodeExe": { "type": "string", "default": "" },
+        "portBase": { "type": "integer", "minimum": 0, "maximum": 65535, "description": "0 表示由系统分配端口。", "default": 0 },
+        "portSpan": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 100 },
+        "startupTimeoutMs": { "type": "integer", "minimum": 100, "maximum": 300000, "default": 20000 },
+        "commandTimeoutMs": { "type": "integer", "minimum": 100, "maximum": 300000, "default": 6000 },
+        "reloadRestoredPages": { "type": "boolean", "default": false },
+        "brandName": { "type": "string", "default": "Google Chrome" }
+      }
+    },
+    "monitor": {
+      "type": "object", "default": {},
+      "properties": {
+        "intervalSeconds": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 15 }
+      }
+    },
+    "resources": {
+      "type": "object", "default": {},
+      "properties": {
+        "maxConcurrentStarts": { "type": "integer", "minimum": 1, "maximum": 2147483647, "default": 2 },
+        "idleTimeoutMinutes": { "type": "integer", "minimum": 0, "maximum": 2147483647, "description": "0 表示关闭空闲管理。", "default": 30 },
+        "idleAction": { "type": "string", "enum": ["notify", "close"], "default": "notify" },
+        "autoCloseLauncher": { "type": "boolean", "default": true }
+      }
+    },
+    "logging": {
+      "type": "object", "default": {},
+      "properties": {
+        "level": { "type": "string", "enum": ["debug", "info", "warn", "error"], "default": "warn" },
+        "maxFileSizeMB": { "type": "number", "minimum": 0.00000095367431640625, "maximum": 8796093022208, "description": "至少 1 字节，1 MB 按 1048576 字节计算。", "default": 5 },
+        "maxFiles": { "type": "integer", "minimum": 1, "maximum": 2147483647, "default": 3 },
+        "redactUrls": { "type": "boolean", "default": true }
+      }
+    },
+    "defaults": {
+      "type": "object", "default": {},
+      "properties": {
+        "system": { "type": "string" },
+        "region": { "type": "string", "default": "US" },
+        "language": { "type": "string" },
+        "startPage": { "type": "string" },
+        "maximized": { "type": "boolean" }
+      }
+    },
+    "extensions": {
+      "type": "object", "default": {},
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "sourceProfile": { "type": "string" },
+        "templateName": { "type": "string" },
+        "refreshTemplate": { "type": "boolean" },
+        "pinnedToToolbar": { "type": "boolean" },
+        "allowedExtensions": { "type": "array", "items": { "type": "string", "pattern": "\\S" }, "default": [] },
+        "disabledExtensions": { "type": "array", "items": { "type": "string", "pattern": "\\S" }, "default": [] }
+      }
+    },
+    "flags": {
+      "type": "object",
+      "properties": {
+        "common": { "type": "array", "items": { "type": "string" } },
+        "optional": {
+          "type": "object",
+          "properties": {
+            "webrtc_no_leak": { "type": "string" },
+            "no_tracking": { "type": "array", "items": { "type": "string" } },
+            "fake_media": { "type": "array", "items": { "type": "string" } },
+            "touch": { "type": "array", "items": { "type": "string" } },
+            "devtools_friendly": { "type": "array", "items": { "type": "string" } },
+            "_risk_high": { "type": "array", "items": { "type": "string" } }
+          }
+        }
+      }
+    },
+    "envBadge": {
+      "type": "object", "default": {},
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "position": { "type": "string", "enum": ["top-left", "top-right", "bottom-left", "bottom-right"] },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "fontSize": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+        "showSystem": { "type": "boolean" },
+        "useExtension": { "type": "boolean" }
+      }
+    }
+  }
+}

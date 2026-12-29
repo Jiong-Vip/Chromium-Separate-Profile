@@ -41,6 +41,13 @@ test('legacy payload reports READY without routine diagnostic writes', t => {
   assert.equal(log, '');
 });
 
+test('an empty profile timezone leaves the system timezone intact, even with a region', t => {
+  const { status, calls } = exercise(t, 'paused', { region: 'US', timezone: '' });
+  assert.equal(status.state, 'READY');
+  assert.ok(calls.includes('Network.setUserAgentOverride'));
+  assert.ok(!calls.includes('Emulation.setTimezoneOverride'));
+});
+
 test('warn records a recoverable fallback which error filters out', t => {
   const warning = exercise(t, 'list-unavailable');
   assert.equal(warning.status.state, 'READY');

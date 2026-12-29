@@ -2,11 +2,11 @@
   "_comment": [
     "地区/国家预设。每个 key 是一个地区代码，用于交互菜单和随机模式。",
     "language 留空时表示“由语言步骤决定”；recommendedLanguage 是地区推荐值。",
-    "timezone 为空则不做时区覆盖（仅 CDP 关闭时会出现）。",
-    "custom 可在菜单里直接追加新地区，无需改脚本。"
+    "timezone 用于随机分身和菜单推荐。自定义分身选择不覆盖时始终使用系统时区。",
+    "timezones 是常用时区菜单，region 用于启动时检查地区是否一致。"
   ],
   "regions": {
-    "USA": {
+    "US": {
       "label": "美国",
       "recommendedLanguage": "en-US",
       "accepted": "en-US,en",
@@ -54,5 +54,32 @@
       "accepted": "ko-KR,ko",
       "timezone": "Asia/Seoul"
     }
-  }
+  },
+  "timezones": [
+    {"id": "Asia/Tokyo", "region": "JP", "label": "日本 东京"},
+    {"id": "Asia/Shanghai", "region": "CN", "label": "中国 上海"},
+    {"id": "Asia/Hong_Kong", "region": "HK", "label": "香港"},
+    {"id": "Asia/Taipei", "region": "TW", "label": "台湾 台北"},
+    {"id": "Asia/Singapore", "region": "SG", "label": "新加坡"},
+    {"id": "Asia/Seoul", "region": "KR", "label": "韩国 首尔"},
+    {"id": "Asia/Bangkok", "region": "TH", "label": "泰国 曼谷"},
+    {"id": "Asia/Jakarta", "region": "ID", "label": "印尼 雅加达"},
+    {"id": "Asia/Manila", "region": "PH", "label": "菲律宾 马尼拉"},
+    {"id": "Asia/Kolkata", "region": "IN", "label": "印度 加尔各答"},
+    {"id": "Asia/Dubai", "region": "AE", "label": "阿联酋 迪拜"},
+    {"id": "Europe/London", "region": "GB", "label": "英国 伦敦"},
+    {"id": "Europe/Paris", "region": "FR", "label": "法国 巴黎"},
+    {"id": "Europe/Berlin", "region": "DE", "label": "德国 柏林"},
+    {"id": "Europe/Amsterdam", "region": "NL", "label": "荷兰 阿姆斯特丹"},
+    {"id": "Europe/Madrid", "region": "ES", "label": "西班牙 马德里"},
+    {"id": "Europe/Moscow", "region": "RU", "label": "俄罗斯 莫斯科"},
+    {"id": "America/New_York", "region": "US", "label": "美国 纽约"},
+    {"id": "America/Chicago", "region": "US", "label": "美国 芝加哥"},
+    {"id": "America/Denver", "region": "US", "label": "美国 丹佛"},
+    {"id": "America/Los_Angeles", "region": "US", "label": "美国 洛杉矶"},
+    {"id": "America/Toronto", "region": "CA", "label": "加拿大 多伦多"},
+    {"id": "America/Sao_Paulo", "region": "BR", "label": "巴西 圣保罗"},
+    {"id": "Australia/Sydney", "region": "AU", "label": "澳洲 悉尼"},
+    {"id": "Pacific/Auckland", "region": "NZ", "label": "新西兰 奥克兰"}
+  ]
 }

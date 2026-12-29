@@ -11,6 +11,7 @@
 ```
 launcher.bat            双击 = 交互创建流程
 config.json             全局配置（浏览器路径、数据目录、开关、启动参数）
+schemas\                全局配置和分身的 JSON Schema
 presets\
   windows.json          系统预设：UA 模板 / platform / CH / 屏幕 / WebGL / 硬件
   macos.json
@@ -21,6 +22,8 @@ presets\
   languages.json        语言菜单
 src\
   fingerprint.ps1       主程序（交互流程 + 参数组装）
+  config-validation.ps1 配置校验与启动警告
+  config-migration.ps1  v0 备份与迁移
   chrome-args.ps1       启动参数合并与校验
   instance.ps1          目录、运行锁、端口和实例记录
   extensions.ps1        干净扩展模板
@@ -31,6 +34,8 @@ src\
 tests\
   cdp-agent.test.js     CDP 代理模拟回归测试（node --test）
   cdp-lifecycle.test.js 生命周期与状态回收测试
+  config-schema.test.js 配置规则和迁移默认值测试
+  config-validation-windows.ps1  校验、迁移和一致性回归测试
   logging.test.js       日志轮转与脱敏测试
   mock-browser.cjs      模拟浏览器端点
   p0-windows.ps1        Windows 无浏览器回归脚本
@@ -74,7 +79,7 @@ tests\
 |---|---|
 | **1) 根据 IP 自动获取** | 打印 IP / 位置 / 时区 / 坐标 / 语言 → **步骤 6、7 自动确定并跳过**，步骤 8 默认沿用 IP 坐标 |
 | 2) 自定义时区 | 列表里选或手输（25 个常用 IANA 时区，每个显示 UTC 偏移）→ **步骤 6 会把匹配该时区的地区设为默认项**，步骤 8 给该国代表城市坐标 |
-| 3) 不覆盖 | 地区/语言正常询问，时区用地区自带的 |
+| 3) 不覆盖 | 照常选择地区和语言，保持系统时区 |
 
 实测样例（出口 IP 位于美国洛杉矶）：
 
@@ -208,7 +213,7 @@ ungoogled-chromium 原生的 `Sec-CH-UA` 品牌是 `Chromium`，而 UA 字符串
 | 根据 IP 自动获取 | 查 `ip-api.com`（失败退 `ipwho.is`），一次定下 **时区 + 国家地区 + 语言**，跳过步骤 6/7 |
 | 自定义时区 | 25 个常用 IANA 时区（显示 UTC 偏移），或手输任意 IANA 名 |
 
-自定义列表之外还有「不覆盖」，此时跟随机器的真实时区。跨国分身处不建议选 —— 会与地区矛盾。
+选择「不覆盖」会保留空时区，后续选择地区不会改变它。随机分身仍使用地区预设的时区。
 
 时区通过 `Emulation.setTimezoneOverride` 下发，渲染引擎层面生效，不是 JS 伪装。
 
@@ -395,8 +400,22 @@ function (locales, options = {}) { Object.assign(options, { timeZone: Date.prefs
 
 ## 六、config.json 说明
 
-```json
+### P2-03 配置校验与迁移（未发布）
+
+启动器读取全局配置、启动选中的分身或保存新分身时，会按 [config.schema.json](schemas/config.schema.json) 和 [profile.schema.json](schemas/profile.schema.json) 校验。全局配置必填 `chromeExe`、`dataRoot`，分身必填 `name`、`userDataDir`、`userAgent`、`uiLocale`、`accepted`。
+
+- **停止启动**　JSON 无法解析、缺少必填项、类型或取值不合法、版本超出支持范围时，启动器报错。字段错误会给出路径和期望值。未知字段只警告，`_comment` 开头的字段不提示。
+- **首次迁移**　当前为 `"schemaVersion": 1`。缺少版本号或值为整数 `0` 的文件视为 v0。启动时处理 `config.json`，仅在启动相应分身时处理其 `profile.json`。校验通过后，先在同目录备份为 `原文件名.bak-时间戳`（UTC，同名追加序号），再按 Schema 递归补齐缺少的默认值，保留已有的 `false`、`0`、空字符串、数组及自定义字段。临时文件通过复检后才原子替换原文件。失败时停止并保留原文件，请检查目录写权限和文件占用。v1 不重复备份或改写。
+- **地区和时区**　美国代码统一为 `US`。迁移时将 `defaults.region` 和分身的 `region` 中的 `USA` 转为 `US`，v1 中的旧别名仅在内存中转换。自定义分身选择「不覆盖」后保存 `"timezone": ""`，CDP 跳过时区覆盖。旧分身已保存的非空时区会保留，如需改回系统时区，请将其置空。
+- **仅警告**　新分身记录创建时的 `chromeMajor` 和 `chromeFull`。启动时优先比较主版本，必要时从完整版本提取。与当前浏览器相差至少 **3 个主版本**（升级或降级）时提醒，不改写创建版本。旧分身没有版本记录时跳过比较。语言标签中的地区、分身地区和常用时区表中的国家明显冲突时也会提醒。空时区或未收录的时区不参与时区判断。
+
+### 配置示例
+
+下面的示例带有行尾注释。实际文件使用 JSON，请删除 `//` 注释或改用 `_comment` 字段。
+
+```jsonc
 {
+  "schemaVersion": 1,
   "chromeExe": "D:\\Ungoogled Chromium\\chrome.exe",
   "dataRoot":  "E:\\Chromium-Separate-Profile",
   "systemOrder": ["windows", "macos", "linux", "android", "phone"],
@@ -439,15 +458,15 @@ function (locales, options = {}) { Object.assign(options, { timeZone: Date.prefs
 
   "defaults": {               // 各步骤的默认项
     "system": "Windows",
-    "region": "USA",
+    "region": "US",
     "language": "",
     "startPage": "blank",
     "maximized": true
   },
 
   "flags": {
-    "common": [ ... ],        // 每次启动都附加的开关
-    "optional": { ... }       // 常用但默认关闭的开关，复制到 common 里启用
+    "common": [],             // 每次启动都附加的开关
+    "optional": {}            // 常用但默认关闭的开关，复制到 common 里启用
   }
 }
 ```
@@ -534,7 +553,7 @@ function (locales, options = {}) { Object.assign(options, { timeZone: Date.prefs
 ## 九、设计取舍记录
 
 - **不内置 `--proxy-server`**：适合代理部署在网关层（如软路由）的网络环境，浏览器侧无需也不应再设。若代理配置在浏览器侧，可在 `profile.json` 的 `extraFlags` 中加入。
-- **时区默认开启**：需求里写"暂不处理"，但既然已经走 CDP，时区是零成本的，而且地区与语言、UA 不一致时，时区是最后的兜底证据。想关就把 `presets\regions.json` 里对应地区的 `timezone` 置空。
+- **时区选择**由向导第 4 步决定。地区预设为随机分身提供时区，也用于菜单推荐。
 - **同名拒绝而不是覆盖**：避免误操作把已有登录态删掉。
 - **每个分身独立 `.lnk`**：满足"双击就能启动"的要求，`WindowStyle = 7` 让黑框不闪。
 - **不用 `--single-process` / `--no-sandbox` 省内存**：前者破坏多进程故障隔离，后者降低浏览器安全性；资源优化走限流、空闲回收与 CDP 精简，不动安全边界。

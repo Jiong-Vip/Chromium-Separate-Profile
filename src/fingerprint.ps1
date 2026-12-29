@@ -27,6 +27,8 @@ $script:Root = Split-Path -Parent $PSScriptRoot
 $script:CfgPath = Join-Path $script:Root 'config.json'
 $script:PresetDir = Join-Path $script:Root 'presets'
 
+. (Join-Path $PSScriptRoot 'config-validation.ps1')
+. (Join-Path $PSScriptRoot 'config-migration.ps1')
 . (Join-Path $PSScriptRoot 'instance.ps1')
 . (Join-Path $PSScriptRoot 'chrome-args.ps1')
 . (Join-Path $PSScriptRoot 'extensions.ps1')
@@ -113,7 +115,7 @@ function Test-ProjectName([string]$Name) {
 # =====================================================================
 
 function Import-Config {
-    $c = Read-JsonFile $script:CfgPath
+    $c = Read-ValidatedJson $script:CfgPath 'config' -Migrate
 
     if (-not (Test-Path -LiteralPath $c.chromeExe)) {
         throw "config.json 里的 chromeExe 不存在：$($c.chromeExe)"
@@ -149,7 +151,7 @@ function Import-Config {
         }
     }
     foreach ($id in $order) {
-        if ($all.ContainsKey($id)) { $script:SystemOrder += $id }
+        if ($id -and $all.ContainsKey($id)) { $script:SystemOrder += $id }
     }
     foreach ($id in $all.Keys) {
         if ($script:SystemOrder -notcontains $id) { $script:SystemOrder += $id }
@@ -159,17 +161,33 @@ function Import-Config {
         throw "presets 目录里没有可用的系统预设"
     }
 
-    $script:Regions = (Read-JsonFile (Join-Path $script:PresetDir 'regions.json')).regions
+    $regional = Read-JsonFile (Join-Path $script:PresetDir 'regions.json')
+    $script:Regions = $regional.regions
+    # 兼容用户保留的旧地区预设，只在内存中映射别名。
+    if ($script:Regions.USA -and !$script:Regions.US) {
+        Add-Member -InputObject $script:Regions -NotePropertyName US -NotePropertyValue $script:Regions.USA
+        $script:Regions.PSObject.Properties.Remove('USA')
+    }
+    $script:TimezonePresets = @($regional.timezones)
+    if (!$regional.timezones) {
+        $script:TimezonePresets = @(foreach ($entry in $script:Regions.PSObject.Properties) {
+            if ($entry.Value.timezone) {
+                @{ id = $entry.Value.timezone; region = $entry.Name; label = $entry.Value.label }
+            }
+        })
+    }
     $script:Languages = (Read-JsonFile (Join-Path $script:PresetDir 'languages.json')).languages
 }
 
-function Get-ChromeVersion {
+function Get-ChromeVersion([switch]$FileOnly) {
     $vi = (Get-Item -LiteralPath $script:ChromeExe).VersionInfo
-    $full = $vi.ProductVersion
-    if ([string]::IsNullOrWhiteSpace($full)) { $full = $vi.FileVersion }
-    if ($full -match '^(\d+\.\d+\.\d+\.\d+)') {
-        return @{ Full = $Matches[1]; Major = ($Matches[1] -split '\.')[0] }
+    foreach ($full in $vi.ProductVersion, $vi.FileVersion) {
+        if ($full -match '^(\d+\.\d+\.\d+\.\d+)') {
+            return @{ Full = $Matches[1]; Major = ($Matches[1] -split '\.')[0] }
+        }
     }
+    # 启动兼容性检查只读文件信息，不为一次警告额外运行浏览器。
+    if ($FileOnly) { return $null }
     $out = & $script:ChromeExe --version 2>$null
     if ($out -match '(\d+)\.(\d+\.\d+\.\d+)') {
         return @{ Full = "$($Matches[1]).$($Matches[2])"; Major = $Matches[1] }
@@ -242,7 +260,7 @@ function Read-ProjectName {
             if (Test-Path -LiteralPath $f) {
                 try {
                     $old = Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json
-                    Write-Dim "已有：$($old.system) / $($old.region) / $($old.lang)"
+                    Write-Dim "已有：$($old.system) / $(Resolve-RegionCode $old.region) / $($old.lang)"
                 } catch { Write-Dim '该目录下的 profile.json 无法解析' }
             }
             continue
@@ -339,7 +357,7 @@ function Read-TimezoneByIpAuto {
         return @{ tz = ''; ipAuto = $false; country = ''; lang = '' }
     }
 
-    $code = [string]$geo.country
+    $code = Resolve-RegionCode $geo.country
     $lang = ''
     if ($script:IpCountryDefaults.ContainsKey($code)) {
         $lang = [string]$script:IpCountryDefaults[$code].lang
@@ -580,10 +598,13 @@ function Read-Region {
     if ($def -lt 0) { $def = 0 }
 
     if ($SuggestedTz) {
+        # 同一国家可以有多个时区，例如洛杉矶和纽约都推荐 US。
+        $countryIndex = $keys.IndexOf((Get-TimezoneRegion $SuggestedTz))
+        if ($countryIndex -ge 0) { $def = $countryIndex }
         for ($n = 0; $n -lt $keys.Count; $n++) {
             if ($script:Regions.$($keys[$n]).timezone -eq $SuggestedTz) { $def = $n; break }
         }
-        Write-Dim "已选时区：$SuggestedTz，下面标出的地区与它一致"
+        Write-Dim "已选时区：$SuggestedTz，请核对推荐地区"
     }
     if ($SuggestedCountry) {
         $ci = $keys.IndexOf($SuggestedCountry)
@@ -599,7 +620,6 @@ function Read-Region {
     if ($i -lt $keys.Count) {
         $key = $keys[$i]
         $regionDef = $script:Regions.$key
-        # 时区已在步骤 4 定过，这里不再重复问；只有当步骤 4 选了「不覆盖」时才补问
         return @{ key = $key; def = $regionDef }
     }
 
@@ -621,7 +641,7 @@ function Read-Region {
         accepted            = "$lg,$($lg.Split('-')[0])"
         timezone            = ''
     }
-    return @{ key = $code; def = $def }
+    return @{ key = (Resolve-RegionCode $code); def = $def }
 }
 
 # =====================================================================
@@ -674,34 +694,6 @@ $script:IpCountryDefaults = @{
     'IL' = @{ lang = 'he-IL'; geo = @{ lat = 32.0853; lon = 34.7818;  city = 'Tel Aviv' } }
     'ZA' = @{ lang = 'en-ZA'; geo = @{ lat = -26.2041; lon = 28.0473; city = 'Johannesburg' } }
 }
-
-# 常用时区。不追求全量，够覆盖主要地区即可；其余手输。
-$script:TimezonePresets = @(    @{ id = 'Asia/Tokyo';          label = '日本 东京' }
-    @{ id = 'Asia/Shanghai';       label = '中国 上海' }
-    @{ id = 'Asia/Hong_Kong';      label = '香港' }
-    @{ id = 'Asia/Taipei';         label = '台湾 台北' }
-    @{ id = 'Asia/Singapore';      label = '新加坡' }
-    @{ id = 'Asia/Seoul';          label = '韩国 首尔' }
-    @{ id = 'Asia/Bangkok';        label = '泰国 曼谷' }
-    @{ id = 'Asia/Jakarta';        label = '印尼 雅加达' }
-    @{ id = 'Asia/Manila';         label = '菲律宾 马尼拉' }
-    @{ id = 'Asia/Kolkata';        label = '印度 加尔各答' }
-    @{ id = 'Asia/Dubai';          label = '阿联酋 迪拜' }
-    @{ id = 'Europe/London';       label = '英国 伦敦' }
-    @{ id = 'Europe/Paris';        label = '法国 巴黎' }
-    @{ id = 'Europe/Berlin';       label = '德国 柏林' }
-    @{ id = 'Europe/Amsterdam';    label = '荷兰 阿姆斯特丹' }
-    @{ id = 'Europe/Madrid';       label = '西班牙 马德里' }
-    @{ id = 'Europe/Moscow';       label = '俄罗斯 莫斯科' }
-    @{ id = 'America/New_York';    label = '美国 纽约' }
-    @{ id = 'America/Chicago';     label = '美国 芝加哥' }
-    @{ id = 'America/Denver';      label = '美国 丹佛' }
-    @{ id = 'America/Los_Angeles'; label = '美国 洛杉矶' }
-    @{ id = 'America/Toronto';     label = '加拿大 多伦多' }
-    @{ id = 'America/Sao_Paulo';   label = '巴西 圣保罗' }
-    @{ id = 'Australia/Sydney';    label = '澳洲 悉尼' }
-    @{ id = 'Pacific/Auckland';    label = '新西兰 奥克兰' }
-)
 
 # 校验 IANA 时区名是否合法（用 .NET 的时区数据反查，不联网）
 function Test-IanaTimezone([string]$Id) {
@@ -968,6 +960,7 @@ function New-FingerprintProfile {
         [hashtable]$Language,
         [string]$StartUrl,
         [string]$Mode,
+        [string]$Timezone = '',
         # 定位：@{ lat; lon; accuracy; city; source } 或 $null
         $Geo = $null
     )
@@ -1021,6 +1014,7 @@ function New-FingerprintProfile {
 
     return [ordered]@{
         # --- 身份 ---
+        schemaVersion = 1
         name        = $ProjectName
         createdAt   = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
         mode        = $Mode
@@ -1040,12 +1034,12 @@ function New-FingerprintProfile {
         }
 
         # --- 地区 / 语言 ---
-        region      = $RegionKey
+        region      = Resolve-RegionCode $RegionKey
         regionLabel = [string]$RegionDef.label
         lang        = $Language.lang
         accepted    = $Language.accepted
         uiLocale    = $Language.uiLocale
-        timezone    = [string]$RegionDef.timezone
+        timezone    = $Timezone
 
         # --- 屏幕 ---
         screenWidth  = $screen.width
@@ -1092,6 +1086,7 @@ function New-FingerprintProfile {
 function Save-Profile($P) {
     # 不使用 -Force 重建现有项目，两个创建向导同时提交时只能有一个成功。
     $P.extensionIds = @(Get-ProfileExtensionIds)
+    Assert-LauncherDocument $P 'profile'
     $enabled = @(Get-EnabledExtensions $P)
     $dir = Join-Path $script:DataRoot $P.name
     New-Item -ItemType Directory -Path $dir | Out-Null
@@ -1311,6 +1306,7 @@ function Show-RunningInstance([string]$Path, $P) {
 
 function Start-Fingerprint($P, [string]$ProjectName) {
     $runtime = Resolve-ProfileInstance $P $ProjectName
+    Write-ProfileWarnings $P
     $record = Join-Path $runtime 'instance.json'
     $lock = Open-InstanceLock (Join-Path $runtime 'instance.lock')
     if (!$lock) { Show-RunningInstance $record $P; return $false }
@@ -1469,7 +1465,7 @@ function New-RandomProfile([string]$ProjectName) {
     }
 
     New-FingerprintProfile -ProjectName $ProjectName -SystemId $systemId -UserAgent $ua -UaAuto $true `
-        -RegionKey $regionKey -RegionDef $regionDef -Language $langInfo -StartUrl '' -Mode 'random' -Geo $geoInfo
+        -RegionKey $regionKey -RegionDef $regionDef -Language $langInfo -StartUrl '' -Mode 'random' -Timezone $regionDef.timezone -Geo $geoInfo
 }
 
 # =====================================================================
@@ -1478,7 +1474,7 @@ function New-RandomProfile([string]$ProjectName) {
 
 function Start-FromSaved([string]$ProjectName) {
     $dir = Get-ProfileDirectory $ProjectName
-    $P = Read-JsonFile (Join-Path $dir 'profile.json')
+    $P = Read-ValidatedJson (Join-Path $dir 'profile.json') 'profile' -Migrate
     Start-Fingerprint $P $ProjectName
 }
 
@@ -1487,7 +1483,6 @@ function Start-FromSaved([string]$ProjectName) {
 # =====================================================================
 
 function Show-Header {
-    Clear-Host
     Write-Host ''
     Write-Host '  ==================================================================' -ForegroundColor Cyan
     Write-Host '                 Chromium 分身管理器   v2.1' -ForegroundColor Cyan
@@ -1560,7 +1555,7 @@ function Show-Existing {
         if (Test-Path -LiteralPath $f) {
             try {
                 $c = Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json
-                $desc = "{0,-8} {1,-5} {2,-9} {3}" -f $c.system, $c.region, $c.lang, $c.userAgent.Substring(0, [Math]::Min(48, $c.userAgent.Length))
+                $desc = "{0,-8} {1,-5} {2,-9} {3}" -f $c.system, (Resolve-RegionCode $c.region), $c.lang, $c.userAgent.Substring(0, [Math]::Min(48, $c.userAgent.Length))
             } catch { $desc = '(配置损坏)' }
         }
         Write-Host ("   {0,-16} {1}" -f $d.Name, $desc) -ForegroundColor DarkGray
@@ -1578,12 +1573,13 @@ function Start-ExistingMenu {
         Start-Sleep -Seconds 2
         return
     }
+    Clear-Host
     Show-Header
     Write-Title '启动已有分身'
     $items = @()
     foreach ($d in $dirs) {
         $c = Get-Content -LiteralPath (Join-Path $d.FullName 'profile.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-        $items += ("{0,-16} {1,-8} {2,-5} {3}" -f $d.Name, $c.system, $c.region, $c.lang)
+        $items += ("{0,-16} {1,-8} {2,-5} {3}" -f $d.Name, $c.system, (Resolve-RegionCode $c.region), $c.lang)
     }
     $i = Read-Menu -Prompt '请选择要启动的分身' -Items $items
     if ($i -lt 0) { return }
@@ -1609,6 +1605,8 @@ function Main {
         Read-Host '  按回车退出'
         return
     }
+    # 先清屏，保留配置校验发出的未知字段警告。
+    if (!$Launch) { Clear-Host }
     try {
         Import-Config
     } catch {
@@ -1700,11 +1698,6 @@ function Main {
         $regionKey = $region.key
         $regionDef = $region.def
 
-        # 步骤 4 选了「不覆盖」时，地区默认时区才有意义；这里补一个确认
-        if (-not $tzInfo.tz -and $regionDef.timezone) {
-            Write-Dim "步骤 4 未指定时区，将使用地区默认：$($regionDef.timezone)"
-        }
-
         $langInfo = Read-Language $regionDef.recommendedLanguage
         if (-not $langInfo) { return }
     }
@@ -1718,12 +1711,7 @@ function Main {
     if ($null -eq $startUrl) { return }
 
     $P = New-FingerprintProfile -ProjectName $name -SystemId $systemId -UserAgent $uaInfo.ua -UaAuto $uaInfo.auto `
-        -RegionKey $regionKey -RegionDef $regionDef -Language $langInfo -StartUrl $startUrl -Mode 'custom' -Geo $geoInfo
-
-    # 步骤 4 明确指定的时区，优先级高于地区自带的
-    if ($tzInfo.tz) {
-        $P.timezone = $tzInfo.tz
-    }
+        -RegionKey $regionKey -RegionDef $regionDef -Language $langInfo -StartUrl $startUrl -Mode 'custom' -Timezone $tzInfo.tz -Geo $geoInfo
 
     # ---- 确认页 ----
     Write-Title '确认：即将生成以下指纹'

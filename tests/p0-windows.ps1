@@ -164,7 +164,10 @@ try {
     Write-AtomicJson (Join-Path $collision 'manifest.json') @{ name = 'other'; version = '1'; manifest_version = 3 }
     New-ExtTemplate
     $ext.allowedExtensions = @($p.extensionIds[0])
-    $fresh = @{ name = 'Cc'; userDataDir = Join-Path $script:DataRoot 'Cc\profile' }
+    $fresh = @{
+        name = 'Cc'; userDataDir = Join-Path $script:DataRoot 'Cc\profile'
+        userAgent = $p.userAgent; uiLocale = $p.uiLocale; accepted = $p.accepted
+    }
     Save-Profile $fresh
     $selected = @(Get-EnabledExtensions $fresh)
     Assert-Result ($fresh.extensionIds.Count -eq 3 -and $selected.Count -eq 1 -and

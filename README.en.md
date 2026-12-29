@@ -11,6 +11,7 @@ A multi-environment fingerprint-isolation launcher based on [ungoogled-chromium]
 ```
 launcher.bat            Double-click = interactive creation flow
 config.json             Global config (browser path, data directory, toggles, launch flags)
+schemas\                JSON Schemas for global and profile settings
 presets\
   windows.json          OS preset: UA template / platform / CH / screen / WebGL / hardware
   macos.json
@@ -21,6 +22,8 @@ presets\
   languages.json        Language menu
 src\
   fingerprint.ps1       Main program (interactive flow + flag assembly)
+  config-validation.ps1 Validation and startup warnings
+  config-migration.ps1  v0 backups and migration
   chrome-args.ps1       Flag merging and validation
   instance.ps1          Directory, lock, port and instance checks
   extensions.ps1        Clean extension templates
@@ -31,6 +34,8 @@ src\
 tests\
   cdp-agent.test.js     CDP agent mock regression tests (node --test)
   cdp-lifecycle.test.js Lifecycle and state-cleanup tests
+  config-schema.test.js Schema and migration defaults tests
+  config-validation-windows.ps1  Validation, migration and consistency tests
   logging.test.js       Log rotation and redaction tests
   mock-browser.cjs      Mock browser endpoint
   p0-windows.ps1        Windows no-browser regression script
@@ -75,7 +80,7 @@ Step 4 / 9    Simulated timezone
 |---|---|
 | **1) Auto-detect from IP** | Prints IP / location / timezone / coordinates / language → **steps 6 and 7 are determined automatically and skipped**; step 8 defaults to the IP coordinates |
 | 2) Custom timezone | Pick from the list or type one in (25 common IANA timezones, each showing its UTC offset) → **step 6 pre-selects the region matching that timezone as the default**; step 8 offers that country's representative-city coordinates |
-| 3) Don't override | Region/language are asked as usual; the timezone comes from the region preset |
+| 3) Don't override | Choose the region and language as usual and keep the system timezone |
 
 Tested example (egress IP located in Los Angeles, USA):
 
@@ -209,7 +214,7 @@ Timezone is set in **step 4**, with two entry points:
 | Auto-detect from IP | Queries `ip-api.com` (falls back to `ipwho.is` on failure) and sets **timezone + country/region + language** in one go, skipping steps 6/7 |
 | Custom timezone | 25 common IANA timezones (with UTC offsets shown), or type any IANA name manually |
 
-Beyond the custom list there is also "Don't override" (不覆盖), which follows the machine's real timezone. Not recommended for cross-country profiles — it will contradict the region.
+Choosing "Don't override" (不覆盖) keeps the timezone empty through region selection. Random profiles still use the regional timezone preset.
 
 The timezone is delivered via `Emulation.setTimezoneOverride`, which takes effect at the rendering-engine level; it is not a JS-level disguise.
 
@@ -395,8 +400,22 @@ To escape this limit entirely, set `screen` in `presets\*.json` to common values
 
 ## 6. config.json reference
 
-```json
+### P2-03 validation and migration (unreleased)
+
+The launcher checks the global configuration on startup and each profile when it is selected for launch or saved for the first time. [config.schema.json](schemas/config.schema.json) requires `chromeExe` and `dataRoot`. [profile.schema.json](schemas/profile.schema.json) requires `name`, `userDataDir`, `userAgent`, `uiLocale` and `accepted`.
+
+- **Blocking errors** include invalid JSON, missing required fields, invalid types or values, and unsupported schema versions. Field errors identify the path and expected value. Unknown fields produce warnings. Keys starting with `_comment` are silent.
+- **One-time migration** applies to files with no `schemaVersion` or an integer value of `0`. The current format is `"schemaVersion": 1`. After validation, the launcher copies the original to `<filename>.bak-<UTC timestamp>` in the same directory, adding a numeric suffix on collision. It fills missing schema defaults recursively and preserves explicit values such as `false`, `0`, empty strings, arrays and custom fields. It revalidates a temporary file before atomically replacing the original. A failure stops the launch and leaves the original intact. Check write permissions and file locks. Subsequent v1 launches skip backup and rewriting.
+- **Region and timezone** use `US` for the United States. Migration converts the legacy `USA` alias in `defaults.region` and profile `region`. For v1 files the conversion happens only in memory. Choosing **Don't override** saves `"timezone": ""` and skips the CDP timezone command. Existing nonempty timezones are preserved. Clear the field to follow the system timezone.
+- **Advisory warnings** appear when the current Chrome/Chromium major version differs from the creation version by **3 or more** in either direction. New profiles record `chromeMajor` and `chromeFull`. The launcher can extract the major version from the full version and skips comparison if neither is available. It preserves the recorded values. The launcher also flags clear conflicts between a language tag's region, the profile region and the country associated with a known timezone. Empty and unlisted timezones are skipped. These warnings allow startup to continue.
+
+### Configuration example
+
+The example includes inline comments. In the JSON file, remove the `//` comments or use `_comment` keys.
+
+```jsonc
 {
+  "schemaVersion": 1,
   "chromeExe": "D:\\Ungoogled Chromium\\chrome.exe",
   "dataRoot":  "E:\\Chromium-Separate-Profile",
   "systemOrder": ["windows", "macos", "linux", "android", "phone"],
@@ -439,15 +458,15 @@ To escape this limit entirely, set `screen` in `presets\*.json` to common values
 
   "defaults": {               // default choice at each step
     "system": "Windows",
-    "region": "USA",
+    "region": "US",
     "language": "",
     "startPage": "blank",
     "maximized": true
   },
 
   "flags": {
-    "common": [ ... ],        // flags appended on every launch
-    "optional": { ... }       // commonly useful but off by default; copy into common to enable
+    "common": [],             // flags appended on every launch
+    "optional": {}            // commonly useful but off by default; copy into common to enable
   }
 }
 ```
@@ -534,7 +553,7 @@ The default `idleAction` is `notify`: it only records `IDLE_NOTIFY` in `memory.j
 ## 9. Design decisions log
 
 - **No built-in `--proxy-server`**: suited to networks where the proxy lives at the gateway layer (e.g. a soft router); the browser side neither needs nor should set one again. If your proxy is configured on the browser side, add it to `extraFlags` in `profile.json`.
-- **Timezone on by default**: the original requirements said "leave it for now", but since we're already going through CDP, timezone is zero-cost — and when region, language, and UA disagree, timezone is the last line of supporting evidence. To turn it off, empty the `timezone` field for the corresponding region in `presets\regions.json`.
+- **Timezone selection** follows step 4 of the wizard. Region presets supply timezones for random profiles and menu suggestions.
 - **Reject duplicates instead of overwriting**: avoids accidentally deleting an existing profile's login state.
 - **A separate `.lnk` per profile**: satisfies "double-click to launch"; `WindowStyle = 7` keeps the black console window from flashing.
 - **No `--single-process` / `--no-sandbox` memory tricks**: the first breaks multi-process fault isolation, the second weakens browser security. Resource work happens through throttling, idle reclamation and CDP slimming, not by moving the security boundary.

@@ -20,6 +20,12 @@ _cdp_payload.json.log
 # 用户本地配置（如从模板复制后修改的）
 config.local.json
 
+# 配置迁移备份与瞬时文件
+config.json.bak-*
+profile.json.bak-*
+*.json.migrate.lock
+*.json.*.tmp
+
 # 系统 / 编辑器
 Thumbs.db
 desktop.ini

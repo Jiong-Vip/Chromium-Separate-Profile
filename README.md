@@ -1,6 +1,7 @@
 # Chromium 分身管理器
 
-**中文** | [English](README.en.md)
+<p align="center"><strong>简体中文</strong> | <a href="README.en.md">English</a></p>
+
 
 基于 [ungoogled-chromium](https://github.com/ungoogled-software/ungoogled-chromium-windows) 的多环境指纹隔离启动器。交互式创建、独立缓存、指纹由 CDP 真实对齐。
 
@@ -645,3 +646,11 @@ function (locales, options = {}) { Object.assign(options, { timeZone: Date.prefs
 - **不用 `--single-process` / `--no-sandbox` 省内存**：前者破坏多进程故障隔离，后者降低浏览器安全性；资源优化走限流、空闲回收与 CDP 精简，不动安全边界。
 - **空闲默认只提醒不关闭、角标默认关闭**：自动关浏览器可能丢未保存数据，角标会把项目名暴露给网页；两者都改为显式开启才生效。
 - **最大化而非全屏**：最大化更接近日常使用，也不会隐藏地址栏导致行为异常。
+
+## 免责声明
+
+本项目与 Google、Chromium 及 ungoogled-chromium 项目无任何关联。指纹隔离与多环境启动仅供个人学习与研究，请勿用于违反网站服务条款或当地法律的用途；使用风险自负，作者不对账号、数据损失负责。
+
+## 许可
+
+[MITNC-1.1](LICENSE)（MIT + No Capture License，source-available，非 OSI 开源许可）。

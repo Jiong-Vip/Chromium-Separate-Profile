@@ -647,6 +647,11 @@ The default `idleAction` is `notify`: it only records `IDLE_NOTIFY` in `memory.j
 - **Idle means notify-only and the badge is off by default**: auto-closing a browser can lose unsaved data, and the badge exposes the profile name to web pages; both now require explicit opt-in.
 - **Maximized rather than fullscreen**: maximized is closer to everyday use and doesn't hide the address bar, which would cause abnormal behavior.
 
+## Contact
+
+Questions and feedback via the Telegram two-way bot: [@Drzo_Talk_Bot](https://t.me/Drzo_Talk_Bot)
+(Messages are forwarded to me personally; never send passwords, tokens, or other secrets. Replies are best-effort.)
+
 ## Disclaimer
 
 This project is not affiliated with Google, Chromium, or ungoogled-chromium. Fingerprint isolation and multi-environment launching are for personal learning and research only; do not use it to violate site terms or local law. Use at your own risk; the author is not liable for account or data loss.

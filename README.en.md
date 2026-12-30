@@ -1,6 +1,7 @@
 # Chromium Separate Profile Manager
 
-[中文](README.md) | **English**
+<p align="center"><a href="README.md">简体中文</a> | <strong>English</strong></p>
+
 
 A multi-environment fingerprint-isolation launcher based on [ungoogled-chromium](https://github.com/ungoogled-software/ungoogled-chromium-windows). Interactive creation, isolated caches, and fingerprints genuinely aligned via CDP.
 
@@ -645,3 +646,11 @@ The default `idleAction` is `notify`: it only records `IDLE_NOTIFY` in `memory.j
 - **No `--single-process` / `--no-sandbox` memory tricks**: the first breaks multi-process fault isolation, the second weakens browser security. Resource work happens through throttling, idle reclamation and CDP slimming, not by moving the security boundary.
 - **Idle means notify-only and the badge is off by default**: auto-closing a browser can lose unsaved data, and the badge exposes the profile name to web pages; both now require explicit opt-in.
 - **Maximized rather than fullscreen**: maximized is closer to everyday use and doesn't hide the address bar, which would cause abnormal behavior.
+
+## Disclaimer
+
+This project is not affiliated with Google, Chromium, or ungoogled-chromium. Fingerprint isolation and multi-environment launching are for personal learning and research only; do not use it to violate site terms or local law. Use at your own risk; the author is not liable for account or data loss.
+
+## License
+
+[MITNC-1.1](LICENSE) (MIT + No Capture License, source-available, not an OSI open-source license).

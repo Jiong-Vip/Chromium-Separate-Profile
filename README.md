@@ -647,6 +647,11 @@ function (locales, options = {}) { Object.assign(options, { timeZone: Date.prefs
 - **空闲默认只提醒不关闭、角标默认关闭**：自动关浏览器可能丢未保存数据，角标会把项目名暴露给网页；两者都改为显式开启才生效。
 - **最大化而非全屏**：最大化更接近日常使用，也不会隐藏地址栏导致行为异常。
 
+## 联系方式
+
+问题与反馈可通过 Telegram 双向机器人联系：[@Drzo_Talk_Bot](https://t.me/Drzo_Talk_Bot)
+（消息会转发给我本人；请勿发送密码、Token 等敏感信息。回复不保证时效。）
+
 ## 免责声明
 
 本项目与 Google、Chromium 及 ungoogled-chromium 项目无任何关联。指纹隔离与多环境启动仅供个人学习与研究，请勿用于违反网站服务条款或当地法律的用途；使用风险自负，作者不对账号、数据损失负责。
